@@ -4,20 +4,8 @@ import {
   applyDocumentTheme,
   applyHostStyleVariables,
 } from "@modelcontextprotocol/ext-apps";
-import type {
-  AppActionsContext,
-  FlakeViewPayload,
-} from "./types";
-import {
-  FlakeLogoMark,
-  IconAward,
-  IconBack,
-  IconExternal,
-  IconFolder,
-  IconRadar,
-  IconSparkles,
-  IconStore,
-} from "./icons";
+import type { AppActionsContext, FlakeViewPayload } from "./types";
+import { IconBack } from "./icons";
 import { OverviewView } from "./views/OverviewView";
 import { ShopsView } from "./views/ShopsView";
 import { ShopDetailView } from "./views/ShopDetailView";
@@ -32,7 +20,7 @@ function extractResultErrorText(result: {
   content?: Array<{ type?: string; text?: string }>;
 }): string {
   const firstText = result.content?.find((c) => c.type === "text" && c.text)?.text;
-  if (!firstText) return "Der opstod en ukendt fejl i Flake.";
+  if (!firstText) return "Der opstod en ukendt fejl.";
   try {
     const parsed = JSON.parse(firstText) as { error?: string };
     if (parsed && typeof parsed.error === "string") return parsed.error;
@@ -164,7 +152,7 @@ export function FlakeApp() {
     }
     toastTimerRef.current = window.setTimeout(() => {
       setToastMsg(null);
-    }, 2600);
+    }, 2400);
   }, []);
 
   useEffect(() => {
@@ -245,7 +233,7 @@ export function FlakeApp() {
     ): Promise<FlakeViewPayload | null> => {
       const app = appRef.current;
       if (!app) {
-        toast("Forbinder til Flake...");
+        toast("Forbinder...");
         return null;
       }
 
@@ -287,7 +275,7 @@ export function FlakeApp() {
 
         return null;
       } catch (err) {
-        const msg = err instanceof Error ? err.message : "Tool-kald fejlede.";
+        const msg = err instanceof Error ? err.message : "Kunne ikke hente data.";
         toast(msg);
         return null;
       } finally {
@@ -319,12 +307,12 @@ export function FlakeApp() {
           content: [{ type: "text", text }],
         });
         if (res?.isError) {
-          toast("Værten kunne ikke sende beskeden til chatten.");
+          toast("Kunne ikke sende til chatten.");
         } else {
           toast("Sendt til chatten");
         }
       } catch {
-        toast("Kunne ikke sende besked til chatten.");
+        toast("Kunne ikke sende til chatten.");
       }
     },
     [toast]
@@ -351,132 +339,33 @@ export function FlakeApp() {
     });
   };
 
-  const view = payload?.view;
-  const appUrl = payload?.app_url || "https://app.tryflake.com";
-
   return (
     <div className="flk-shell">
-      <header className="flk-topbar">
-        <div className="flk-brand-row">
-          {history.length > 0 && (
-            <button
-              type="button"
-              className="flk-btn flk-btn-sm"
-              onClick={goBack}
-              title="Tilbage til forrige visning"
-            >
-              <IconBack size={13} />
-              <span>Tilbage</span>
-            </button>
-          )}
-          <button
-            type="button"
-            className="flk-nav-btn"
-            style={{ padding: "4px 6px", color: "var(--flk-text)" }}
-            onClick={() => callTool("get_catalog_overview", {})}
-            title="Flake Overblik"
-          >
-            <FlakeLogoMark size={18} />
-            <span className="flk-brand-name">Flake</span>
-          </button>
-        </div>
-
-        <nav className="flk-nav" aria-label="Flake navigation">
-          <button
-            type="button"
-            className={`flk-nav-btn${
-              view === "overview" || view === "workspace" ? " active" : ""
-            }`}
-            onClick={() => callTool("get_catalog_overview", {})}
-          >
-            <IconRadar size={13} />
-            <span>Overblik</span>
-          </button>
-          <button
-            type="button"
-            className={`flk-nav-btn${
-              view === "shops" || view === "shop_detail" || view === "compare"
-                ? " active"
-                : ""
-            }`}
-            onClick={() => callTool("list_shops", {})}
-          >
-            <IconStore size={13} />
-            <span>Shops</span>
-          </button>
-          <button
-            type="button"
-            className={`flk-nav-btn${view === "leaderboard" ? " active" : ""}`}
-            onClick={() => callTool("get_winning_ads_leaderboard", { limit: 15 })}
-          >
-            <IconAward size={13} />
-            <span>Vindere</span>
-          </button>
-          <button
-            type="button"
-            className={`flk-nav-btn${
-              view === "ads" || view === "ad_detail" ? " active" : ""
-            }`}
-            onClick={() => callTool("search_ads", { sort_by: "top", limit: 15 })}
-          >
-            <IconSparkles size={13} />
-            <span>Ads</span>
-          </button>
-          <button
-            type="button"
-            className={`flk-nav-btn${view === "hooks_funnels" ? " active" : ""}`}
-            onClick={() => callTool("get_shop_hooks_and_funnels", {})}
-          >
-            <span>Hooks & LP</span>
-          </button>
-          <button
-            type="button"
-            className={`flk-nav-btn${
-              view === "folders" || view === "folder_ads" ? " active" : ""
-            }`}
-            onClick={() => callTool("list_folders", {})}
-          >
-            <IconFolder size={13} />
-            <span>Mapper</span>
-          </button>
-          <button
-            type="button"
-            className="flk-btn flk-btn-sm"
-            onClick={() => openLink(appUrl)}
-            title="Åbn Flake i browser"
-          >
-            <IconExternal size={12} />
-            <span>App</span>
-          </button>
-        </nav>
-      </header>
-
       {loading && <div className="flk-loading-bar" aria-label="Indlæser..." />}
 
       <main className="flk-body">
+        {history.length > 0 && (
+          <button
+            type="button"
+            className="flk-back-btn"
+            onClick={goBack}
+            title="Tilbage"
+          >
+            <IconBack size={13} />
+            <span>Tilbage</span>
+          </button>
+        )}
+
         {!payload ? (
-          <div className="flk-card-sub" style={{ padding: 24, textAlign: "center" }}>
-            <div style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
-              <FlakeLogoMark size={20} />
-              <span style={{ fontWeight: 700, fontSize: 14 }}>
-                {loading ? "Henter Flake-data..." : "Flake MCP App er klar"}
-              </span>
+          loading ? (
+            <div className="flk-caption" style={{ padding: "8px 2px" }}>
+              Henter...
             </div>
-            <div className="flk-muted" style={{ fontSize: 12, marginTop: 6 }}>
-              Vælg en fane i topbaren eller kør en Flake-handling fra chatten.
+          ) : (
+            <div className="flk-caption" style={{ padding: "8px 2px" }}>
+              Ingen data at vise.
             </div>
-            {!loading && (
-              <div style={{ marginTop: 12 }}>
-                <button
-                  type="button"
-                  className="flk-btn flk-btn-primary"
-                  onClick={() => callTool("get_catalog_overview", {}, { pushHistory: false })}
-                >
-                  Indlæs Flake Workspace
-                </button>
-              </div>
-            )}
-          </div>
+          )
         ) : (
           <PayloadView payload={payload} ctx={ctx} />
         )}

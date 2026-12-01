@@ -1,10 +1,9 @@
 import React, { useState } from "react";
 import { cleanHost, type AppActionsContext } from "../types";
-import { IconCheck, IconCopy, IconExternal, IconGlobe } from "../icons";
+import { IconCheck, IconCopy, IconExternal } from "../icons";
 
 export function HooksFunnelsView({
   scope,
-  totalAdsScanned,
   spokenHooks,
   dedicatedLandingPages,
   discoveredSitemapFunnels,
@@ -38,170 +37,163 @@ export function HooksFunnelsView({
   }>;
   ctx: AppActionsContext;
 }) {
-  const [tab, setTab] = useState<"hooks" | "lps" | "sitemap">("hooks");
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
-  const copyHook = async (id: string, text: string) => {
+  const copyHook = async (id: string, text: string, e: React.MouseEvent) => {
+    e.stopPropagation();
     try {
       await navigator.clipboard.writeText(text);
       setCopiedId(id);
       setTimeout(() => setCopiedId((p) => (p === id ? null : p)), 1500);
     } catch {
-      // ignore
+      ctx.toast("Kunne ikke kopiere");
     }
   };
 
-  return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-      <div className="flk-between" style={{ flexWrap: "wrap" }}>
-        <div>
-          <div style={{ fontSize: 16, fontWeight: 700, letterSpacing: "-0.02em" }}>
-            {scope.brand_name ? `${scope.brand_name} — Hooks & Funnels` : `Hooks & Funnels (${scope.market || "ALL"})`}
-          </div>
-          <div className="flk-muted" style={{ fontSize: 12 }}>
-            {totalAdsScanned} annoncer scannet · {spokenHooks.length} spoken hooks · {dedicatedLandingPages.length} dedikerede LPs
-          </div>
-        </div>
+  const sitemapFunnels = discoveredSitemapFunnels || [];
+  const hasAny =
+    spokenHooks.length > 0 ||
+    dedicatedLandingPages.length > 0 ||
+    sitemapFunnels.length > 0;
 
-        <div className="flk-row">
-          <button
-            type="button"
-            className={`flk-btn flk-btn-sm ${tab === "hooks" ? "flk-btn-primary" : ""}`}
-            onClick={() => setTab("hooks")}
-          >
-            0–3s Hooks ({spokenHooks.length})
-          </button>
-          <button
-            type="button"
-            className={`flk-btn flk-btn-sm ${tab === "lps" ? "flk-btn-primary" : ""}`}
-            onClick={() => setTab("lps")}
-          >
-            Ad Landing Pages ({dedicatedLandingPages.length})
-          </button>
-          {discoveredSitemapFunnels && discoveredSitemapFunnels.length > 0 && (
-            <button
-              type="button"
-              className={`flk-btn flk-btn-sm ${tab === "sitemap" ? "flk-btn-primary" : ""}`}
-              onClick={() => setTab("sitemap")}
-            >
-              Skjulte Funnels ({discoveredSitemapFunnels.length})
-            </button>
-          )}
-        </div>
+  if (!hasAny) {
+    return (
+      <div className="flk-caption" style={{ padding: "12px 2px" }}>
+        Ingen hooks eller funnels fundet.
       </div>
+    );
+  }
 
-      {tab === "hooks" && (
-        <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-          {spokenHooks.length === 0 ? (
-            <div className="flk-card flk-muted">Ingen spoken 0–3s hooks fundet i dette scope.</div>
-          ) : (
-            spokenHooks.map((h) => (
-              <div key={h.ad_id} className="flk-card flk-between" style={{ flexWrap: "wrap", gap: 8 }}>
-                <div style={{ flex: 1, minWidth: 220 }}>
-                  <div className="flk-row" style={{ gap: 6, marginBottom: 4 }}>
-                    <span style={{ fontWeight: 700, fontSize: 12 }}>{h.brand_name}</span>
-                    {h.brand_rank && <span className="flk-pill">Rank #{h.brand_rank}</span>}
-                    <span className="flk-pill">{h.active_days}d</span>
-                    {h.duplicated_count > 1 && (
-                      <span className="flk-pill flk-pill-cobalt">×{h.duplicated_count}</span>
-                    )}
+  return (
+    <div className="flk-stack" style={{ gap: 16 }}>
+      {scope.brand_name && (
+        <div className="flk-caption">
+          {scope.brand_name} · {spokenHooks.length} hooks ·{" "}
+          {dedicatedLandingPages.length + sitemapFunnels.length} landing pages
+        </div>
+      )}
+
+      {/* 0–3s Spoken Hooks */}
+      {spokenHooks.length > 0 && (
+        <div className="flk-stack" style={{ gap: 6 }}>
+          <span className="flk-section-label">
+            0–3s Hooks ({spokenHooks.length})
+          </span>
+          <div className="flk-list">
+            {spokenHooks.map((h) => (
+              <div
+                key={h.ad_id}
+                className="flk-list-row flk-list-row-clickable"
+                onClick={() =>
+                  void ctx.callTool("get_ad_details", { ad_id: h.ad_id })
+                }
+              >
+                <div style={{ minWidth: 0, flex: 1 }}>
+                  <div style={{ fontWeight: 500, fontSize: 12.5 }}>
+                    “{h.hook}”
                   </div>
-                  <div style={{ fontWeight: 600, fontSize: 13 }}>“{h.hook}”</div>
+                  <div className="flk-muted" style={{ fontSize: 11, marginTop: 2 }}>
+                    {h.brand_name} · {h.active_days}d
+                    {h.duplicated_count > 1 ? ` · ${h.duplicated_count}x` : ""}
+                  </div>
                 </div>
-                <div className="flk-row">
-                  <button
-                    type="button"
-                    className="flk-btn flk-btn-sm"
-                    onClick={() => void copyHook(h.ad_id, h.hook)}
-                  >
-                    {copiedId === h.ad_id ? <IconCheck size={12} /> : <IconCopy size={12} />}
-                    Kopier
-                  </button>
-                  <button
-                    type="button"
-                    className="flk-btn flk-btn-sm flk-btn-primary"
-                    onClick={() => void ctx.callTool("get_ad_details", { ad_id: h.ad_id })}
-                  >
-                    Inspect Ad
-                  </button>
-                </div>
+                <button
+                  type="button"
+                  className="flk-icon-btn"
+                  title="Kopier hook"
+                  onClick={(e) => void copyHook(h.ad_id, h.hook, e)}
+                >
+                  {copiedId === h.ad_id ? (
+                    <IconCheck size={12} />
+                  ) : (
+                    <IconCopy size={12} />
+                  )}
+                </button>
               </div>
-            ))
-          )}
+            ))}
+          </div>
         </div>
       )}
 
-      {tab === "lps" && (
-        <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-          {dedicatedLandingPages.map((lp) => (
-            <div key={lp.url} className="flk-card flk-between" style={{ flexWrap: "wrap", gap: 8 }}>
-              <div style={{ flex: 1, minWidth: 220 }}>
-                <div className="flk-row" style={{ gap: 6, marginBottom: 3 }}>
-                  <span className="flk-pill flk-pill-cobalt">{lp.funnel_type}</span>
-                  <span style={{ fontWeight: 700, fontSize: 12.5 }}>{lp.brands.join(", ")}</span>
-                  <span className="flk-pill">
-                    {lp.ads_count} ads ({lp.total_variants} varianter)
-                  </span>
+      {/* Dedicated Landing Pages */}
+      {dedicatedLandingPages.length > 0 && (
+        <div className="flk-stack" style={{ gap: 6 }}>
+          <span className="flk-section-label">
+            Landing Pages ({dedicatedLandingPages.length})
+          </span>
+          <div className="flk-list">
+            {dedicatedLandingPages.map((lp) => (
+              <div key={lp.url} className="flk-list-row">
+                <div style={{ minWidth: 0, flex: 1 }}>
+                  <div className="flk-row" style={{ gap: 6 }}>
+                    <span className="flk-pill">{lp.funnel_type}</span>
+                    <span
+                      className="flk-truncate"
+                      style={{ fontWeight: 500, fontSize: 12 }}
+                    >
+                      {cleanHost(lp.url)}
+                      {lp.path}
+                    </span>
+                  </div>
+                  <div className="flk-muted" style={{ fontSize: 11, marginTop: 2 }}>
+                    {lp.brands.join(", ")} · {lp.ads_count} ads
+                    {lp.total_variants > lp.ads_count
+                      ? ` (${lp.total_variants} varianter)`
+                      : ""}
+                  </div>
                 </div>
-                <div className="flk-muted flk-truncate" style={{ fontSize: 11.5, maxWidth: 460 }}>
-                  {cleanHost(lp.url)}
-                  {lp.path}
-                </div>
-              </div>
-              <div className="flk-row">
                 <button
                   type="button"
-                  className="flk-btn flk-btn-sm flk-btn-primary"
-                  onClick={() => void ctx.callTool("audit_landing_page", { url: lp.url })}
-                >
-                  <IconGlobe size={12} />
-                  Live Audit
-                </button>
-                <button
-                  type="button"
-                  className="flk-btn flk-btn-sm"
+                  className="flk-icon-btn"
+                  title="Åbn landing page"
                   onClick={() => ctx.openLink(lp.url)}
                 >
                   <IconExternal size={12} />
                 </button>
               </div>
-            </div>
-          ))}
+            ))}
+          </div>
         </div>
       )}
 
-      {tab === "sitemap" && discoveredSitemapFunnels && (
-        <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-          {discoveredSitemapFunnels.map((lp) => (
-            <div key={lp.url} className="flk-card flk-between" style={{ flexWrap: "wrap", gap: 8 }}>
-              <div style={{ minWidth: 0 }}>
-                <div className="flk-row" style={{ gap: 6 }}>
-                  <span className="flk-pill flk-pill-cobalt">{lp.kind}</span>
-                  <span style={{ fontWeight: 700, fontSize: 12.5 }}>{lp.title || lp.path}</span>
+      {/* Sitemap Funnels */}
+      {sitemapFunnels.length > 0 && (
+        <div className="flk-stack" style={{ gap: 6 }}>
+          <span className="flk-section-label">
+            Funnels ({sitemapFunnels.length})
+          </span>
+          <div className="flk-list">
+            {sitemapFunnels.map((lp) => (
+              <div key={lp.url} className="flk-list-row">
+                <div style={{ minWidth: 0, flex: 1 }}>
+                  <div className="flk-row" style={{ gap: 6 }}>
+                    <span className="flk-pill">{lp.kind}</span>
+                    <span
+                      className="flk-truncate"
+                      style={{ fontWeight: 500, fontSize: 12 }}
+                    >
+                      {lp.title || lp.path}
+                    </span>
+                  </div>
+                  <div
+                    className="flk-muted flk-truncate"
+                    style={{ fontSize: 11, marginTop: 2 }}
+                  >
+                    {cleanHost(lp.url)}
+                    {lp.path}
+                  </div>
                 </div>
-                <div className="flk-muted flk-truncate" style={{ fontSize: 11.5, maxWidth: 460 }}>
-                  {lp.url}
-                </div>
-              </div>
-              <div className="flk-row">
                 <button
                   type="button"
-                  className="flk-btn flk-btn-sm flk-btn-primary"
-                  onClick={() => void ctx.callTool("audit_landing_page", { url: lp.url })}
-                >
-                  <IconGlobe size={12} />
-                  Live Audit
-                </button>
-                <button
-                  type="button"
-                  className="flk-btn flk-btn-sm"
+                  className="flk-icon-btn"
+                  title="Åbn URL"
                   onClick={() => ctx.openLink(lp.url)}
                 >
                   <IconExternal size={12} />
                 </button>
               </div>
-            </div>
-          ))}
+            ))}
+          </div>
         </div>
       )}
     </div>

@@ -300,38 +300,156 @@ export async function loadAdByIdOrExternalId(idOrExternal: string): Promise<Ad |
   return null;
 }
 
+function stripDiacritics(value: string): string {
+  return value.normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+}
+
 function normalizeDomainForMatch(urlOrName: string): string {
-  return urlOrName
+  return stripDiacritics(urlOrName)
     .trim()
     .toLowerCase()
     .replace(/^https?:\/\//, "")
     .replace(/^www\./, "")
-    .split("/")[0];
+    .split(/[/?#]/)[0];
+}
+
+export function normalizeBrandKey(value: string): string {
+  return stripDiacritics(value)
+    .trim()
+    .toLowerCase()
+    .replace(/^https?:\/\//, "")
+    .replace(/^www\./, "")
+    .replace(/^@/, "")
+    .replace(/[^a-z0-9]+/g, "");
+}
+
+function normalizeDomainStem(urlOrName: string): string {
+  const host = normalizeDomainForMatch(urlOrName);
+  const withoutTld =
+    !host.includes(" ") && host.includes(".")
+      ? host.replace(
+          /\.(com|dk|co\.uk|uk|de|se|no|fr|nl|eu|io|co|shop|store|paris|org|net|ai|us)$/i,
+          ""
+        )
+      : host;
+  return normalizeBrandKey(withoutTld);
+}
+
+function tokenizeBrandQuery(value: string): string[] {
+  return stripDiacritics(value)
+    .trim()
+    .toLowerCase()
+    .replace(/^https?:\/\//, "")
+    .replace(/^www\./, "")
+    .replace(/^@/, "")
+    .split(/[^a-z0-9]+/)
+    .filter((token) => token.length > 0);
 }
 
 export async function resolveBrand(query: string): Promise<Brand | null> {
   const q = query.trim();
   if (!q) return null;
   const brands = await loadAllBrands();
-  const qLower = q.toLowerCase();
+  const qLower = stripDiacritics(q).toLowerCase();
   const qDomain = normalizeDomainForMatch(q);
+  const qCompact = normalizeBrandKey(q);
+  const qStem = normalizeDomainStem(q);
+  const qTokens = tokenizeBrandQuery(q);
 
-  const exact = brands.find(
-    (b) =>
+  // 1. Exact ID, name, domain, or handle match
+  const exact = brands.find((b) => {
+    const bNameLower = stripDiacritics(b.name).toLowerCase();
+    const bDomain = normalizeDomainForMatch(b.website_url || "");
+    const bHandle = stripDiacritics(b.handle || "").toLowerCase().replace(/^@/, "");
+    return (
       b.id.toLowerCase() === qLower ||
-      b.name.toLowerCase() === qLower ||
-      normalizeDomainForMatch(b.website_url) === qDomain
-  );
+      bNameLower === qLower ||
+      (bDomain.length > 0 && bDomain === qDomain) ||
+      (bHandle.length > 0 && bHandle === qLower.replace(/^@/, ""))
+    );
+  });
   if (exact) return exact;
 
-  return (
-    brands.find(
-      (b) =>
-        b.name.toLowerCase().includes(qLower) ||
-        normalizeDomainForMatch(b.website_url).includes(qDomain) ||
-        b.id.toLowerCase().includes(qLower)
-    ) || null
-  );
+  // 2. Exact punctuation/space/TLD-stem normalized match
+  if (qCompact.length >= 2) {
+    const exactCompact = brands.find((b) => {
+      const bIdKey = normalizeBrandKey(b.id);
+      const bNameKey = normalizeBrandKey(b.name);
+      const bDomainKey = normalizeBrandKey(normalizeDomainForMatch(b.website_url || ""));
+      const bDomainStem = normalizeDomainStem(b.website_url || "");
+      const bHandleKey = normalizeBrandKey(b.handle || "");
+      return (
+        bIdKey === qCompact ||
+        bNameKey === qCompact ||
+        bNameKey === qStem ||
+        (bDomainKey.length > 0 && (bDomainKey === qCompact || bDomainKey === qStem)) ||
+        (bDomainStem.length > 0 && (bDomainStem === qStem || bDomainStem === qCompact)) ||
+        (bHandleKey.length > 0 && (bHandleKey === qCompact || bHandleKey === qStem))
+      );
+    });
+    if (exactCompact) return exactCompact;
+  }
+
+  // 3. Prefix / substring match across normalized name, domain, ID, and handle
+  if (qCompact.length >= 2) {
+    const candidates = brands
+      .map((b) => {
+        const bIdKey = normalizeBrandKey(b.id);
+        const bNameKey = normalizeBrandKey(b.name);
+        const bDomainStem = normalizeDomainStem(b.website_url || "");
+        const bHandleKey = normalizeBrandKey(b.handle || "");
+        const keys = [bNameKey, bDomainStem, bIdKey, bHandleKey].filter(Boolean);
+
+        const bNameTokens = tokenizeBrandQuery(b.name);
+        let score = 0;
+        if (keys.some((k) => k.startsWith(qCompact) || (qStem.length >= 2 && k.startsWith(qStem)))) {
+          score = 3;
+        } else if (
+          keys.some((k) => k.includes(qCompact) || (qStem.length >= 2 && k.includes(qStem)))
+        ) {
+          score = 2;
+        } else if (
+          bNameTokens.length >= 1 &&
+          qTokens.length >= bNameTokens.length &&
+          bNameTokens.every((bt) => bt.length >= 3 && qTokens.includes(bt))
+        ) {
+          score = 1;
+        } else if (
+          bDomainStem.length >= 4 &&
+          (qCompact.startsWith(bDomainStem) || qStem.startsWith(bDomainStem))
+        ) {
+          score = 1;
+        }
+
+        return { brand: b, score };
+      })
+      .filter((item) => item.score > 0)
+      .sort(
+        (a, b) =>
+          b.score - a.score ||
+          (b.brand.active_ads_count || 0) - (a.brand.active_ads_count || 0)
+      );
+
+    if (candidates.length > 0) return candidates[0].brand;
+  }
+
+  // 4. All-tokens match across combined brand fields (handles e.g. "bloon paris" matching name + domain)
+  if (qTokens.length >= 2) {
+    const tokenMatches = brands
+      .filter((b) => {
+        const hayTokens = tokenizeBrandQuery(
+          [b.name, b.website_url, b.id, b.handle].filter(Boolean).join(" ")
+        );
+        return qTokens.every((qt) =>
+          hayTokens.some((ht) => ht === qt || ht.startsWith(qt) || ht.includes(qt))
+        );
+      })
+      .sort((a, b) => (b.active_ads_count || 0) - (a.active_ads_count || 0));
+
+    if (tokenMatches.length > 0) return tokenMatches[0];
+  }
+
+  return null;
 }
 
 export async function resolveFolder(
@@ -393,12 +511,19 @@ export async function searchAndRankAds(filters: SearchAdsFilters) {
   if (targetBrand) {
     pool = pool.filter((a) => a.brand_id === targetBrand!.id);
   } else if (filters.brand && filters.brand !== "all") {
-    const bLower = filters.brand.trim().toLowerCase();
-    pool = pool.filter(
-      (a) =>
-        a.brand_id.toLowerCase() === bLower ||
-        a.brand_name.toLowerCase().includes(bLower)
-    );
+    const bLower = stripDiacritics(filters.brand.trim()).toLowerCase();
+    const bKey = normalizeBrandKey(filters.brand);
+    pool = pool.filter((a) => {
+      const idLower = a.brand_id.toLowerCase();
+      const nameLower = stripDiacritics(a.brand_name || "").toLowerCase();
+      const nameKey = normalizeBrandKey(a.brand_name || "");
+      const idKey = normalizeBrandKey(a.brand_id || "");
+      return (
+        idLower === bLower ||
+        nameLower.includes(bLower) ||
+        (bKey.length >= 2 && (nameKey.includes(bKey) || idKey.includes(bKey)))
+      );
+    });
   }
 
   if (filters.market && filters.market !== "ALL") {
@@ -530,7 +655,7 @@ export async function searchAndRankAds(filters: SearchAdsFilters) {
   }
 
   const offset = Math.max(0, filters.offset || 0);
-  const limit = Math.min(48, Math.max(1, filters.limit || 20));
+  const limit = Math.min(50, Math.max(1, filters.limit || 15));
   const slice = sorted.slice(offset, offset + limit);
   const baseOrigin = filters.baseOrigin || "https://app.tryflake.com";
 
