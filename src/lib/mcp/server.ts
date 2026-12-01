@@ -46,6 +46,13 @@ import type { FlakeViewPayload, McpAdDetail, McpFolder } from "@/mcp-app/types";
 
 const FLAKE_UI_RESOURCE_URI = "ui://flake/app.html";
 
+const FLAKE_ICON_SVG_DATA_URI =
+  "data:image/svg+xml;base64," +
+  Buffer.from(
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64"><rect width="64" height="64" rx="14" fill="#0027eb"/><path d="M32 11v42M13.8 21.5l36.4 21M50.2 21.5l-36.4 21" stroke="#ffffff" stroke-width="6.5" stroke-linecap="round"/></svg>`,
+    "utf8"
+  ).toString("base64");
+
 function enrichFolders(folders: Board[], ads: Ad[], baseOrigin: string): McpFolder[] {
   return folders.map((f) => {
     const saved = ads.filter((a) => (a.board_ids || []).includes(f.id));
@@ -97,9 +104,21 @@ export function createFlakeMcpServer(baseOrigin: string): McpServer {
     websiteUrl: baseOrigin,
     icons: [
       {
+        src: FLAKE_ICON_SVG_DATA_URI,
+        mimeType: "image/svg+xml",
+        sizes: ["any"],
+      },
+      {
         src: `${baseOrigin}/icons/icon-192.png`,
         mimeType: "image/png",
         sizes: ["192x192"],
+        theme: "light",
+      },
+      {
+        src: `${baseOrigin}/icons/icon-192.png`,
+        mimeType: "image/png",
+        sizes: ["192x192"],
+        theme: "dark",
       },
       {
         src: `${baseOrigin}/icons/icon-512.png`,
