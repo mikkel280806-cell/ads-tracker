@@ -59,8 +59,9 @@ export async function GET(request: Request) {
 
   if (!accept.includes("text/event-stream")) {
     return jsonResponse({
-      name: "Flake MCP Server",
+      name: "Flake",
       version: "1.0.0",
+      icon: `${reqOrigin}/icons/icon-192.png`,
       protocol: "streamable-http",
       endpoint: getMcpEndpointUrl(reqOrigin),
       auth: [

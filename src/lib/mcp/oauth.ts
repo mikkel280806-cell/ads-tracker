@@ -117,8 +117,9 @@ export function getProtectedResourceMetadata(origin: string, resourcePath = "/mc
     authorization_servers: [origin],
     bearer_methods_supported: ["header"],
     scopes_supported: [...DEFAULT_OAUTH_SCOPES],
-    resource_name: "Flake MCP Server",
+    resource_name: "Flake",
     resource_documentation: `${origin}`,
+    logo_uri: `${origin}/icons/icon-192.png`,
   };
 }
 
@@ -140,6 +141,7 @@ export function getAuthorizationServerMetadata(origin: string) {
     code_challenge_methods_supported: ["S256"],
     scopes_supported: [...DEFAULT_OAUTH_SCOPES],
     client_id_metadata_document_supported: true,
+    logo_uri: `${origin}/icons/icon-192.png`,
   };
 }
 

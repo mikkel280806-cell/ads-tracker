@@ -13,7 +13,7 @@ export type McpAuthResult =
   | { ok: false; status: number; error: string };
 
 export function buildWwwAuthenticateHeader(origin: string): string {
-  return `Bearer realm="flake-mcp", resource_metadata="${origin}/.well-known/oauth-protected-resource"`;
+  return `Bearer realm="Flake", resource_metadata="${origin}/.well-known/oauth-protected-resource"`;
 }
 
 export function verifyMcpAuth(request: Request): McpAuthResult {

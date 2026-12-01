@@ -48,8 +48,23 @@ function jsonResult(data: unknown, isError = false) {
 
 export function createFlakeMcpServer(baseOrigin: string): McpServer {
   const server = new McpServer({
-    name: "flake-mcp",
+    name: "Flake",
+    title: "Flake",
     version: "1.0.0",
+    description: "E-commerce Shops & Meta Ad Intelligence",
+    websiteUrl: baseOrigin,
+    icons: [
+      {
+        src: `${baseOrigin}/icons/icon-192.png`,
+        mimeType: "image/png",
+        sizes: ["192x192"],
+      },
+      {
+        src: `${baseOrigin}/icons/icon-512.png`,
+        mimeType: "image/png",
+        sizes: ["512x512"],
+      },
+    ],
   });
 
   // =========================================================================
