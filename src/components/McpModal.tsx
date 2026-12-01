@@ -12,14 +12,16 @@ interface McpModalProps {
 type ClientTab = "cursor" | "claude" | "chatgpt" | "curl";
 
 const READ_TOOLS = [
+  { name: "open_flake_workspace", desc: "Åbn hele Flake UI-workspace direkte i Claude/Antigravity" },
   { name: "get_catalog_overview", desc: "Samlet overblik: shops, annonce-antal, formater & mapper" },
   { name: "list_shops", desc: "Filtrer & sorter shops på marked, pixels, apps og trafik" },
-  { name: "get_shop_intelligence", desc: "Fuld shop-analyse: omsætning, AOV, produkter, offers & top 5 ads" },
+  { name: "get_shop_intelligence", desc: "Fuld shop-analyse: omsætning, AOV, produkter, offers & top ads" },
   { name: "search_ads", desc: "Søg & filtrer i alle annoncer (format, reach, målgruppe, LP)" },
-  { name: "get_ad_details", desc: "Komplet ad-inspektion: copy, transskription, spend & rank" },
+  { name: "get_winning_ads_leaderboard", desc: "Top-rangeret leaderboard over vinder-ads & skalerede varianter" },
+  { name: "get_ad_details", desc: "Komplet ad-inspektion: video, transskription, spend & rank" },
   { name: "get_shop_hooks_and_funnels", desc: "Udtræk 0-3s video-hooks, dedikerede LP'er & skjulte funnels" },
   { name: "compare_shops", desc: "Side-by-side benchmark af 2-5 shops inkl. tech-overlap" },
-  { name: "list_folders", desc: "Alle swipe-file mapper med antal gemte kreativer" },
+  { name: "list_folders", desc: "Alle swipe-file mapper med antal gemte kreativer & previews" },
   { name: "get_folder_ads", desc: "Hent alle annoncer og videoer i en specifik mappe" },
 ];
 
@@ -30,6 +32,7 @@ const WRITE_TOOLS = [
   { name: "audit_landing_page", desc: "Live LP-audit med konverteringssignaler & Firecrawl bypass" },
   { name: "transcribe_ad_video", desc: "Transskriber video-annoncer + 0-3s spoken hook (caches i DB)" },
   { name: "scout_brand", desc: "Live-scout nyt brand/domæne og gem evt. direkte i Supabase" },
+  { name: "import_ad_link", desc: "Importer Instagram Reel, TikTok eller Meta Ad-link til swipe-file" },
 ];
 
 const noopSubscribe = () => () => {};
@@ -156,7 +159,7 @@ export function McpModal({ open, onClose, mcpConfigured }: McpModalProps) {
                 </span>
               </div>
               <p className="mt-0.5 text-[12.5px] text-[#64748B]">
-                15 tools til at søge annoncer, analysere shops, transskribere videoer og gemme i mapper.
+                18 interaktive tools + MCP Apps UI-artifacts direkte i Claude, ChatGPT &amp; Antigravity.
               </p>
             </div>
           </div>
@@ -179,7 +182,7 @@ export function McpModal({ open, onClose, mcpConfigured }: McpModalProps) {
               <span className="text-[11.5px] font-semibold uppercase tracking-[0.06em] text-[#64748B]">
                 Streamable HTTP Endpoint
               </span>
-              <span className="text-[11px] text-[#64748B]">Bearer Token Auth</span>
+              <span className="text-[11px] text-[#64748B]">OAuth 2.1 + Bearer</span>
             </div>
             <div className="flex items-center gap-2 rounded-xl border border-[#E6E9F0] bg-[#F8FAFC] px-3 py-2">
               <code className="min-w-0 flex-1 truncate font-mono text-[12.5px] text-[#0F172A]">

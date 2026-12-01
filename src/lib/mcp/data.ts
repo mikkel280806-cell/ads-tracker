@@ -10,9 +10,29 @@ import {
   summarizeAdAudience,
   summarizeAdsAudience,
 } from "@/lib/audience-insights";
+import { toMcpSafeImageUrl } from "@/lib/mcp/media";
 import type { Ad, Board, Brand, MarketCode } from "@/lib/types";
 
 export const CUSTOM_MEDIA_BRAND_ID = "custom-media";
+
+const CACHE_TTL_MS = 30_000;
+
+interface TtlEntry<T> {
+  value: T;
+  expiresAt: number;
+}
+
+const mcpCache: {
+  brands?: TtlEntry<Brand[]>;
+  ads?: TtlEntry<Ad[]>;
+  folders?: TtlEntry<Board[]>;
+} = {};
+
+export function invalidateMcpCache() {
+  mcpCache.brands = undefined;
+  mcpCache.ads = undefined;
+  mcpCache.folders = undefined;
+}
 
 export function isCustomMediaAd(ad: Ad): boolean {
   return (
@@ -116,41 +136,68 @@ export async function ensureCustomMediaBrand() {
 }
 
 export async function loadAllBrands(): Promise<Brand[]> {
+  if (mcpCache.brands && mcpCache.brands.expiresAt > Date.now()) {
+    return mcpCache.brands.value;
+  }
+
   const supabase = getSupabaseServerClient();
+  let result: Brand[];
   if (!supabase) {
-    return SEED_BRANDS.filter((b) => b.id !== CUSTOM_MEDIA_BRAND_ID && b.is_tracked !== false);
+    result = SEED_BRANDS.filter(
+      (b) => b.id !== CUSTOM_MEDIA_BRAND_ID && b.is_tracked !== false
+    );
+  } else {
+    const { data, error } = await supabase
+      .from("adtrack_brands")
+      .select("payload")
+      .order("active_ads_count", { ascending: false });
+
+    if (error || !data) {
+      result = SEED_BRANDS.filter(
+        (b) => b.id !== CUSTOM_MEDIA_BRAND_ID && b.is_tracked !== false
+      );
+    } else {
+      result = data
+        .map((r) => r.payload as Brand)
+        .filter((b) => b && b.id !== CUSTOM_MEDIA_BRAND_ID && b.is_tracked !== false);
+    }
   }
 
-  const { data, error } = await supabase
-    .from("adtrack_brands")
-    .select("payload")
-    .order("active_ads_count", { ascending: false });
-
-  if (error || !data) {
-    return SEED_BRANDS.filter((b) => b.id !== CUSTOM_MEDIA_BRAND_ID && b.is_tracked !== false);
-  }
-
-  return data
-    .map((r) => r.payload as Brand)
-    .filter((b) => b && b.id !== CUSTOM_MEDIA_BRAND_ID && b.is_tracked !== false);
+  mcpCache.brands = { value: result, expiresAt: Date.now() + CACHE_TTL_MS };
+  return result;
 }
 
 export async function loadFolders(): Promise<Board[]> {
+  if (mcpCache.folders && mcpCache.folders.expiresAt > Date.now()) {
+    return mcpCache.folders.value;
+  }
+
   const supabase = getSupabaseServerClient();
-  if (!supabase) return [];
+  let result: Board[] = [];
+  if (supabase) {
+    const { data, error } = await supabase
+      .from("adtrack_folders")
+      .select("id, name, description, accent_color, created_at")
+      .order("created_at", { ascending: true });
+    if (!error && data) {
+      result = data as Board[];
+    }
+  }
 
-  const { data, error } = await supabase
-    .from("adtrack_folders")
-    .select("id, name, description, accent_color, created_at")
-    .order("created_at", { ascending: true });
-
-  if (error || !data) return [];
-  return data as Board[];
+  mcpCache.folders = { value: result, expiresAt: Date.now() + CACHE_TTL_MS };
+  return result;
 }
 
 export async function loadAllAds(): Promise<Ad[]> {
+  if (mcpCache.ads && mcpCache.ads.expiresAt > Date.now()) {
+    return mcpCache.ads.value;
+  }
+
   const supabase = getSupabaseServerClient();
-  if (!supabase) return SEED_ADS;
+  if (!supabase) {
+    mcpCache.ads = { value: SEED_ADS, expiresAt: Date.now() + CACHE_TTL_MS };
+    return SEED_ADS;
+  }
 
   const PAGE_SIZE = 1000;
   const MAX_PAGES = 12;
@@ -168,32 +215,40 @@ export async function loadAllAds(): Promise<Ad[]> {
 
   const firstChunk = page0Res.data || [];
   const totalCount = countRes.count ?? firstChunk.length;
+  let allRows: Ad[];
+
   if (firstChunk.length < PAGE_SIZE || totalCount <= PAGE_SIZE) {
-    return firstChunk.map((r) => r.payload as Ad);
-  }
+    allRows = firstChunk.map((r) => r.payload as Ad);
+  } else {
+    const totalPages = Math.min(MAX_PAGES, Math.ceil(totalCount / PAGE_SIZE));
+    const restPages = Array.from({ length: totalPages - 1 }, (_, i) => i + 1);
+    const restResults = await Promise.all(
+      restPages.map((page) =>
+        supabase
+          .from("adtrack_ads")
+          .select("payload")
+          .order("started_running_at", { ascending: false })
+          .range(page * PAGE_SIZE, (page + 1) * PAGE_SIZE - 1)
+      )
+    );
 
-  const totalPages = Math.min(MAX_PAGES, Math.ceil(totalCount / PAGE_SIZE));
-  const restPages = Array.from({ length: totalPages - 1 }, (_, i) => i + 1);
-  const restResults = await Promise.all(
-    restPages.map((page) =>
-      supabase
-        .from("adtrack_ads")
-        .select("payload")
-        .order("started_running_at", { ascending: false })
-        .range(page * PAGE_SIZE, (page + 1) * PAGE_SIZE - 1)
-    )
-  );
-
-  const allRows: Ad[] = firstChunk.map((r) => r.payload as Ad);
-  for (const res of restResults) {
-    if (!res.error && res.data) {
-      for (const row of res.data) allRows.push(row.payload as Ad);
+    allRows = firstChunk.map((r) => r.payload as Ad);
+    for (const res of restResults) {
+      if (!res.error && res.data) {
+        for (const row of res.data) allRows.push(row.payload as Ad);
+      }
     }
   }
+
+  mcpCache.ads = { value: allRows, expiresAt: Date.now() + CACHE_TTL_MS };
   return allRows;
 }
 
 export async function loadAdsForBrand(brandId: string): Promise<Ad[]> {
+  if (mcpCache.ads && mcpCache.ads.expiresAt > Date.now()) {
+    return dedupeAds(mcpCache.ads.value.filter((a) => a.brand_id === brandId));
+  }
+
   const supabase = getSupabaseServerClient();
   if (!supabase) {
     return dedupeAds(SEED_ADS.filter((a) => a.brand_id === brandId));
@@ -215,11 +270,16 @@ export async function loadAdByIdOrExternalId(idOrExternal: string): Promise<Ad |
   const needle = idOrExternal.trim();
   if (!needle) return null;
 
+  if (mcpCache.ads && mcpCache.ads.expiresAt > Date.now()) {
+    const hit = mcpCache.ads.value.find(
+      (a) => a.id === needle || a.external_ad_id === needle
+    );
+    if (hit) return hit;
+  }
+
   const supabase = getSupabaseServerClient();
   if (!supabase) {
-    return (
-      SEED_ADS.find((a) => a.id === needle || a.external_ad_id === needle) || null
-    );
+    return SEED_ADS.find((a) => a.id === needle || a.external_ad_id === needle) || null;
   }
 
   const { data: exactRow } = await supabase
@@ -311,6 +371,7 @@ export interface SearchAdsFilters {
   sort_by?: "top" | "reach" | "longest" | "duplicated" | "newest";
   limit?: number;
   offset?: number;
+  baseOrigin?: string;
 }
 
 export async function searchAndRankAds(filters: SearchAdsFilters) {
@@ -322,7 +383,6 @@ export async function searchAndRankAds(filters: SearchAdsFilters) {
     targetBrand = await resolveBrand(filters.brand);
   }
 
-  // Build brand-relative rankings across all deduped ads (or brand ads) before filtering
   const rankIndex = buildAdRankIndex(deduped, brands);
 
   let pool = deduped.filter((ad) => {
@@ -397,7 +457,9 @@ export async function searchAndRankAds(filters: SearchAdsFilters) {
   }
 
   if (typeof filters.min_active_days === "number" && filters.min_active_days > 0) {
-    pool = pool.filter((a) => getActiveDays(a.started_running_at) >= filters.min_active_days!);
+    pool = pool.filter(
+      (a) => getActiveDays(a.started_running_at) >= filters.min_active_days!
+    );
   }
 
   if (filters.scaled_only) {
@@ -405,7 +467,9 @@ export async function searchAndRankAds(filters: SearchAdsFilters) {
   }
 
   if (filters.has_transcript) {
-    pool = pool.filter((a) => Boolean(a.ai_transcript && a.ai_transcript.trim().length > 0));
+    pool = pool.filter((a) =>
+      Boolean(a.ai_transcript && a.ai_transcript.trim().length > 0)
+    );
   }
 
   if (filters.dedicated_lp_only) {
@@ -466,21 +530,25 @@ export async function searchAndRankAds(filters: SearchAdsFilters) {
   }
 
   const offset = Math.max(0, filters.offset || 0);
-  const limit = Math.min(50, Math.max(1, filters.limit || 20));
+  const limit = Math.min(48, Math.max(1, filters.limit || 20));
   const slice = sorted.slice(offset, offset + limit);
+  const baseOrigin = filters.baseOrigin || "https://app.tryflake.com";
 
   return {
     totalMatched: sorted.length,
     offset,
     limit,
     resolvedBrand: targetBrand ? { id: targetBrand.id, name: targetBrand.name } : null,
-    items: slice.map((ad) => serializeAdSummary(ad, rankIndex.get(ad.id))),
+    items: slice.map((ad) => serializeAdSummary(ad, rankIndex.get(ad.id), baseOrigin)),
     rankIndex,
     brands,
   };
 }
 
-export function serializeBrandSummary(brand: Brand) {
+export function serializeBrandSummary(
+  brand: Brand,
+  baseOrigin = "https://app.tryflake.com"
+) {
   const rev = estimateShopRevenueSummary(brand);
   return {
     id: brand.id,
@@ -489,6 +557,11 @@ export function serializeBrandSummary(brand: Brand) {
     market: brand.market,
     category: brand.category,
     is_shopify: brand.is_shopify,
+    logo_url: toMcpSafeImageUrl(brand.logo_url, baseOrigin) || null,
+    storefront_image_url:
+      toMcpSafeImageUrl(brand.storefront_image_url, baseOrigin) || null,
+    avatar_initials: brand.avatar_initials || brand.name.slice(0, 2).toUpperCase(),
+    avatar_color: brand.avatar_color || "#0027eb",
     active_ads_count: brand.active_ads_count ?? 0,
     monthly_visits: brand.monthly_visits ?? 0,
     traffic_source: brand.traffic_source || null,
@@ -501,18 +574,25 @@ export function serializeBrandSummary(brand: Brand) {
     trustpilot_reviews: brand.trustpilot_reviews ?? null,
     pixels_count: brand.pixels?.length ?? 0,
     shopify_apps_count: brand.shopify_apps?.length ?? 0,
+    pixels: (brand.pixels || []).slice(0, 5),
+    shopify_apps: (brand.shopify_apps || []).slice(0, 5),
     discovered_funnels_count: brand.discovered_landing_pages?.length ?? 0,
+    meta_ad_library_url: brand.meta_ad_library_url || null,
   };
 }
 
-export function serializeBrandDetail(brand: Brand, brandAds: Ad[]) {
+export function serializeBrandDetail(
+  brand: Brand,
+  brandAds: Ad[],
+  baseOrigin = "https://app.tryflake.com"
+) {
   const rev = estimateShopRevenueSummary(brand, brandAds);
   const audience = summarizeAdsAudience(brandAds);
   const offers = analyzeShopOfferStrategy(brand, brandAds);
   const rankIndex = buildAdRankIndex(brandAds, [brand]);
   const topAds = sortAdsForExplore(brandAds, rankIndex, true)
-    .slice(0, 5)
-    .map((ad) => serializeAdSummary(ad, rankIndex.get(ad.id)));
+    .slice(0, 6)
+    .map((ad) => serializeAdSummary(ad, rankIndex.get(ad.id), baseOrigin));
 
   const mediaMix = {
     total_unique_ads: brandAds.length,
@@ -526,6 +606,11 @@ export function serializeBrandDetail(brand: Brand, brandAds: Ad[]) {
     id: brand.id,
     name: brand.name,
     handle: brand.handle,
+    logo_url: toMcpSafeImageUrl(brand.logo_url, baseOrigin) || null,
+    storefront_image_url:
+      toMcpSafeImageUrl(brand.storefront_image_url, baseOrigin) || null,
+    avatar_initials: brand.avatar_initials || brand.name.slice(0, 2).toUpperCase(),
+    avatar_color: brand.avatar_color || "#0027eb",
     website_url: brand.website_url,
     market: brand.market,
     language: brand.language,
@@ -554,8 +639,14 @@ export function serializeBrandDetail(brand: Brand, brandAds: Ad[]) {
       : null,
     pixels: brand.pixels || [],
     shopify_apps: brand.shopify_apps || [],
-    top_products: (brand.top_products || []).slice(0, 8),
-    latest_products: (brand.latest_products || []).slice(0, 6),
+    top_products: (brand.top_products || []).slice(0, 8).map((p) => ({
+      ...p,
+      image_url: toMcpSafeImageUrl(p.image_url, baseOrigin) || p.image_url,
+    })),
+    latest_products: (brand.latest_products || []).slice(0, 6).map((p) => ({
+      ...p,
+      image_url: toMcpSafeImageUrl(p.image_url, baseOrigin) || p.image_url,
+    })),
     discovered_landing_pages: (brand.discovered_landing_pages || []).slice(0, 15),
     media_mix: mediaMix,
     audience_summary: audience.hasData
@@ -590,19 +681,37 @@ export function serializeBrandDetail(brand: Brand, brandAds: Ad[]) {
   };
 }
 
-export function serializeAdSummary(ad: Ad, rank?: AdRankingMeta) {
+export function serializeAdSummary(
+  ad: Ad,
+  rank?: AdRankingMeta,
+  baseOrigin = "https://app.tryflake.com"
+) {
   const activeDays = getActiveDays(ad.started_running_at);
   const spend = getAdSpendDkk(ad, activeDays);
   const hook = (ad.ai_hook_verbal || ad.extracted_hook || "").trim();
+  const safeThumb =
+    toMcpSafeImageUrl(ad.thumbnail_url || ad.fallback_image_url, baseOrigin) || "";
+  const safeMediaUrl =
+    ad.media_type === "video"
+      ? ad.media_url
+      : toMcpSafeImageUrl(ad.media_url, baseOrigin) || safeThumb;
 
   return {
     id: ad.id,
     external_ad_id: ad.external_ad_id || null,
     brand_id: ad.brand_id,
     brand_name: ad.brand_name,
+    brand_handle: ad.brand_handle,
+    brand_logo_url: toMcpSafeImageUrl(ad.brand_logo_url, baseOrigin) || null,
+    brand_avatar_initials:
+      ad.brand_avatar_initials || ad.brand_name.slice(0, 2).toUpperCase(),
+    brand_avatar_color: ad.brand_avatar_color || "#0027eb",
     market: ad.market,
+    source_url: ad.source_url,
     media_type: ad.media_type,
     display_format: ad.display_format || null,
+    aspect_ratio: ad.aspect_ratio,
+    duration_seconds: ad.duration_seconds ?? null,
     active_days: activeDays,
     started_running_at: ad.started_running_at,
     duplicated_count: ad.duplicated_count || 1,
@@ -621,8 +730,11 @@ export function serializeAdSummary(ad: Ad, rank?: AdRankingMeta) {
     landing_page_url: ad.landing_page_url || "",
     has_dedicated_lp: isDedicatedLandingPage(ad.landing_page_path, ad.landing_page_url),
     platforms: ad.platforms || [],
-    media_url: ad.media_url,
-    thumbnail_url: ad.thumbnail_url,
+    media_url: safeMediaUrl,
+    thumbnail_url: safeThumb,
+    carousel_cards_count: Array.isArray(ad.carousel_cards) ? ad.carousel_cards.length : 0,
     board_ids: ad.board_ids || [],
+    user_notes: ad.user_notes || "",
+    is_favorite: Boolean(ad.is_favorite),
   };
 }

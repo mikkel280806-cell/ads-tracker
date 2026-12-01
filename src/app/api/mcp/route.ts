@@ -60,9 +60,11 @@ export async function GET(request: Request) {
   if (!accept.includes("text/event-stream")) {
     return jsonResponse({
       name: "Flake",
-      version: "1.0.0",
+      version: "2.0.0",
       icon: `${reqOrigin}/icons/icon-192.png`,
       protocol: "streamable-http",
+      mcpApps: true,
+      uiResource: "ui://flake/app.html",
       endpoint: getMcpEndpointUrl(reqOrigin),
       auth: [
         "OAuth 2.1 + PKCE (RFC 9728 / RFC 8414 / RFC 7591)",
@@ -73,8 +75,8 @@ export async function GET(request: Request) {
         authorization_server: `${reqOrigin}/.well-known/oauth-authorization-server`,
       },
       configured: Boolean(process.env.FLAKE_MCP_API_KEY?.trim()),
-      toolsCount: 15,
-      resourcesCount: 2,
+      toolsCount: 18,
+      resourcesCount: 3,
       promptsCount: 2,
     });
   }

@@ -1,4 +1,9 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import {
+  registerAppResource,
+  registerAppTool,
+  RESOURCE_MIME_TYPE,
+} from "@modelcontextprotocol/ext-apps/server";
 import { z } from "zod";
 import { getConnectorStatus, getSupabaseServerClient } from "@/lib/supabase";
 import { analyzeAdLocally, classifyFunnelType } from "@/lib/ad-analyzer";
@@ -13,9 +18,11 @@ import {
 import { auditLandingPage } from "@/lib/lp-auditor";
 import { transcribeAdVideo } from "@/lib/video-transcriber";
 import { scoutBrand } from "@/lib/brand-scouter";
+import { importAdsFromUrls } from "@/lib/ad-importer";
 import { dedupeAds, getActiveDays, isDedicatedLandingPage } from "@/lib/url-parser";
 import {
   ensureCustomMediaBrand,
+  invalidateMcpCache,
   isCustomMediaAd,
   loadAdByIdOrExternalId,
   loadAdsForBrand,
@@ -32,26 +39,61 @@ import {
   toBrandRow,
   toFolderRow,
 } from "@/lib/mcp/data";
+import { getMcpResourceCspDomains, toMcpSafeImageUrl } from "@/lib/mcp/media";
+import { FLAKE_MCP_APP_HTML } from "@/lib/mcp/ui-bundle.generated";
 import type { Ad, Board } from "@/lib/types";
+import type { FlakeViewPayload, McpAdDetail, McpFolder } from "@/mcp-app/types";
 
-function jsonResult(data: unknown, isError = false) {
+const FLAKE_UI_RESOURCE_URI = "ui://flake/app.html";
+
+function enrichFolders(folders: Board[], ads: Ad[], baseOrigin: string): McpFolder[] {
+  return folders.map((f) => {
+    const saved = ads.filter((a) => (a.board_ids || []).includes(f.id));
+    return {
+      ...f,
+      saved_ads_count: saved.length,
+      preview_ads: saved.slice(0, 3).map((a) => ({
+        id: a.id,
+        brand_name: a.brand_name,
+        media_type: a.media_type,
+        headline: a.headline,
+        thumbnail_url: toMcpSafeImageUrl(a.thumbnail_url || a.fallback_image_url, baseOrigin),
+      })),
+    };
+  });
+}
+
+function appViewResult(
+  summaryText: string,
+  payload: FlakeViewPayload,
+  isError = false
+) {
   return {
     content: [
       {
         type: "text" as const,
-        text: JSON.stringify(data, null, 2),
+        text: summaryText,
       },
     ],
+    structuredContent: payload as unknown as Record<string, unknown>,
     ...(isError ? { isError: true } : {}),
   };
 }
 
 export function createFlakeMcpServer(baseOrigin: string): McpServer {
+  const errorViewResult = (error: string, tool?: string) =>
+    appViewResult(
+      `Error${tool ? ` (${tool})` : ""}: ${error}`,
+      { view: "error", app_url: baseOrigin, error, tool },
+      true
+    );
+
   const server = new McpServer({
     name: "Flake",
     title: "Flake",
-    version: "1.0.0",
-    description: "E-commerce Shops & Meta Ad Intelligence",
+    version: "2.0.0",
+    description:
+      "E-commerce Shops & Meta Ad Intelligence with interactive MCP Apps artifacts",
     websiteUrl: baseOrigin,
     icons: [
       {
@@ -67,67 +109,246 @@ export function createFlakeMcpServer(baseOrigin: string): McpServer {
     ],
   });
 
-  // =========================================================================
-  // 1. get_catalog_overview
-  // =========================================================================
-  server.registerTool(
-    "get_catalog_overview",
-    {
-      title: "Get Catalog Overview",
-      description:
-        "Returns Flake workspace totals: tracked shops by market (DK/US), unique ads by format, top 10 shops by active ads, folders, and connector status.",
-      inputSchema: {},
+  const uiResourceMeta = {
+    csp: {
+      resourceDomains: getMcpResourceCspDomains(baseOrigin),
     },
-    async () => {
-      const [brands, rawAds, folders] = await Promise.all([
-        loadAllBrands(),
-        loadAllAds(),
-        loadFolders(),
-      ]);
-      const ads = dedupeAds(rawAds).filter((a) => !isCustomMediaAd(a));
-      const dkBrands = brands.filter((b) => b.market === "DK");
-      const usBrands = brands.filter((b) => b.market !== "DK");
-      const dkAds = ads.filter((a) => a.market === "DK");
-      const usAds = ads.filter((a) => a.market !== "DK");
+    prefersBorder: true,
+  };
 
-      const byFormat = {
-        video: ads.filter((a) => a.media_type === "video").length,
-        image: ads.filter((a) => a.media_type === "image").length,
-        carousel: ads.filter((a) => a.media_type === "carousel").length,
-        with_transcript: ads.filter((a) => Boolean(a.ai_transcript?.trim())).length,
-        with_dedicated_lp: ads.filter((a) =>
-          isDedicatedLandingPage(a.landing_page_path, a.landing_page_url)
-        ).length,
-      };
-
-      const topShops = [...brands]
-        .sort((a, b) => (b.active_ads_count || 0) - (a.active_ads_count || 0))
-        .slice(0, 10)
-        .map(serializeBrandSummary);
-
-      return jsonResult({
-        app_url: baseOrigin,
-        connectors: getConnectorStatus(),
-        totals: {
-          shops_total: brands.length,
-          shops_dk: dkBrands.length,
-          shops_us_global: usBrands.length,
-          unique_ads_total: ads.length,
-          unique_ads_dk: dkAds.length,
-          unique_ads_us_global: usAds.length,
-          folders_total: folders.length,
-          by_format: byFormat,
+  // =========================================================================
+  // UI RESOURCE (SEP-1865 MCP App)
+  // =========================================================================
+  registerAppResource(
+    server,
+    "Flake Interactive Workspace",
+    FLAKE_UI_RESOURCE_URI,
+    {
+      description:
+        "Interactive Flake UI bundle rendering shops, winning Meta ads, video players, hooks, landing pages, comparisons, folders, and live actions inside chat.",
+      mimeType: RESOURCE_MIME_TYPE,
+      _meta: { ui: uiResourceMeta },
+    },
+    async () => ({
+      contents: [
+        {
+          uri: FLAKE_UI_RESOURCE_URI,
+          mimeType: RESOURCE_MIME_TYPE,
+          text: FLAKE_MCP_APP_HTML,
+          _meta: { ui: uiResourceMeta },
         },
-        top_10_shops: topShops,
-        folders,
-      });
+      ],
+    })
+  );
+
+  // Helper to build overview/workspace payload
+  async function buildOverviewData(marketFilter?: "ALL" | "DK" | "US") {
+    const [brands, rawAds, folders] = await Promise.all([
+      loadAllBrands(),
+      loadAllAds(),
+      loadFolders(),
+    ]);
+    const allCleanAds = dedupeAds(rawAds).filter((a) => !isCustomMediaAd(a));
+    const filteredBrands =
+      marketFilter === "DK"
+        ? brands.filter((b) => b.market === "DK")
+        : marketFilter === "US"
+          ? brands.filter((b) => b.market !== "DK")
+          : brands;
+    const ads =
+      marketFilter === "DK"
+        ? allCleanAds.filter((a) => a.market === "DK")
+        : marketFilter === "US"
+          ? allCleanAds.filter((a) => a.market !== "DK")
+          : allCleanAds;
+
+    const dkBrands = brands.filter((b) => b.market === "DK");
+    const usBrands = brands.filter((b) => b.market !== "DK");
+    const dkAds = allCleanAds.filter((a) => a.market === "DK");
+    const usAds = allCleanAds.filter((a) => a.market !== "DK");
+
+    const byFormat = {
+      video: ads.filter((a) => a.media_type === "video").length,
+      image: ads.filter((a) => a.media_type === "image").length,
+      carousel: ads.filter((a) => a.media_type === "carousel").length,
+      with_transcript: ads.filter((a) => Boolean(a.ai_transcript?.trim())).length,
+      with_dedicated_lp: ads.filter((a) =>
+        isDedicatedLandingPage(a.landing_page_path, a.landing_page_url)
+      ).length,
+    };
+
+    const topShops = [...filteredBrands]
+      .sort((a, b) => (b.active_ads_count || 0) - (a.active_ads_count || 0))
+      .slice(0, 10)
+      .map((b) => serializeBrandSummary(b, baseOrigin));
+
+    const enrichedFolders = enrichFolders(folders, rawAds, baseOrigin);
+    const rankedRes = await searchAndRankAds({
+      market: marketFilter || "ALL",
+      sort_by: "top",
+      limit: 6,
+      baseOrigin,
+    });
+
+    return {
+      connectors: getConnectorStatus() as unknown as Record<string, unknown>,
+      totals: {
+        shops_total: brands.length,
+        shops_dk: dkBrands.length,
+        shops_us_global: usBrands.length,
+        unique_ads_total: allCleanAds.length,
+        unique_ads_dk: dkAds.length,
+        unique_ads_us_global: usAds.length,
+        folders_total: folders.length,
+        by_format: byFormat,
+      },
+      top_10_shops: topShops,
+      folders: enrichedFolders,
+      top_ads: rankedRes.items,
+    };
+  }
+
+  // =========================================================================
+  // 1. open_flake_workspace (NEW)
+  // =========================================================================
+  registerAppTool(
+    server,
+    "open_flake_workspace",
+    {
+      title: "Open Flake Workspace",
+      description:
+        "Opens the interactive Flake E-commerce & Meta Ads intelligence workspace directly in chat. Can open on overview, shops, ads, or folders.",
+      inputSchema: {
+        initial_tab: z
+          .enum(["overview", "shops", "ads", "folders"])
+          .optional()
+          .describe("Initial view inside the interactive Flake workspace"),
+        market: z.enum(["ALL", "DK", "US"]).optional(),
+      },
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+      _meta: {
+        ui: { resourceUri: FLAKE_UI_RESOURCE_URI },
+        "com.google.antigravity/ui": { entrypoints: [{ type: "sidebar" }] },
+      },
+    },
+    async (args) => {
+      const tab = args.initial_tab || "overview";
+
+      if (tab === "shops") {
+        let brands = await loadAllBrands();
+        if (args.market === "DK") brands = brands.filter((b) => b.market === "DK");
+        else if (args.market === "US") brands = brands.filter((b) => b.market !== "DK");
+        brands.sort((a, b) => (b.active_ads_count || 0) - (a.active_ads_count || 0));
+        const shops = brands.slice(0, 25).map((b) => serializeBrandSummary(b, baseOrigin));
+        return appViewResult(
+          `Flake Workspace (Shops): ${brands.length} tracked shops${args.market ? ` (${args.market})` : ""}.`,
+          {
+            view: "shops",
+            app_url: baseOrigin,
+            total_matched: brands.length,
+            returned: shops.length,
+            filters: { market: args.market || "ALL", sort_by: "active_ads" },
+            shops,
+          }
+        );
+      }
+
+      if (tab === "ads") {
+        const [result, folders, allAds] = await Promise.all([
+          searchAndRankAds({
+            market: args.market || "ALL",
+            sort_by: "top",
+            limit: 15,
+            baseOrigin,
+          }),
+          loadFolders(),
+          loadAllAds(),
+        ]);
+        return appViewResult(
+          `Flake Workspace (Ads): showing top ${result.items.length} of ${result.totalMatched} unique ads.`,
+          {
+            view: "ads",
+            app_url: baseOrigin,
+            total_matched: result.totalMatched,
+            offset: result.offset,
+            limit: result.limit,
+            resolved_brand: result.resolvedBrand,
+            filters: { market: args.market || "ALL", sort_by: "top" },
+            ads: result.items,
+            folders: enrichFolders(folders, allAds, baseOrigin),
+          }
+        );
+      }
+
+      if (tab === "folders") {
+        const [folders, allAds] = await Promise.all([loadFolders(), loadAllAds()]);
+        const enriched = enrichFolders(folders, allAds, baseOrigin);
+        return appViewResult(
+          `Flake Workspace (Mapper): ${enriched.length} swipe-file mapper.`,
+          {
+            view: "folders",
+            app_url: baseOrigin,
+            total_folders: enriched.length,
+            folders: enriched,
+          }
+        );
+      }
+
+      const overview = await buildOverviewData(args.market);
+      return appViewResult(
+        `Flake Workspace: ${overview.totals.shops_total} shops (${overview.totals.shops_dk} DK / ${overview.totals.shops_us_global} US), ${overview.totals.unique_ads_total} unikke ads, ${overview.totals.folders_total} mapper.`,
+        {
+          view: "workspace",
+          app_url: baseOrigin,
+          initial_tab: tab,
+          ...overview,
+        }
+      );
     }
   );
 
   // =========================================================================
-  // 2. list_shops
+  // 2. get_catalog_overview
   // =========================================================================
-  server.registerTool(
+  registerAppTool(
+    server,
+    "get_catalog_overview",
+    {
+      title: "Get Catalog Overview",
+      description:
+        "Returns Flake workspace totals: tracked shops by market (DK/US), unique ads by format, top 10 shops by active ads, winning ad previews, folders, and connector status.",
+      inputSchema: {},
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+      _meta: { ui: { resourceUri: FLAKE_UI_RESOURCE_URI } },
+    },
+    async () => {
+      const overview = await buildOverviewData("ALL");
+      return appViewResult(
+        `Flake Overblik: ${overview.totals.shops_total} shops (${overview.totals.shops_dk} DK, ${overview.totals.shops_us_global} US/Global), ${overview.totals.unique_ads_total} unikke annoncer (${overview.totals.by_format.video} video, ${overview.totals.by_format.image} billede, ${overview.totals.by_format.carousel} karrusel), ${overview.totals.folders_total} mapper.`,
+        {
+          view: "overview",
+          app_url: baseOrigin,
+          ...overview,
+        }
+      );
+    }
+  );
+
+  // =========================================================================
+  // 3. list_shops
+  // =========================================================================
+  registerAppTool(
+    server,
     "list_shops",
     {
       title: "List Tracked Shops",
@@ -136,8 +357,14 @@ export function createFlakeMcpServer(baseOrigin: string): McpServer {
       inputSchema: {
         market: z.enum(["ALL", "DK", "US", "EU", "GLOBAL"]).optional(),
         query: z.string().optional().describe("Filter by shop name, domain, or category"),
-        pixel: z.string().optional().describe("Filter by tracking pixel (e.g. Meta Pixel, Triple Whale)"),
-        shopify_app: z.string().optional().describe("Filter by installed Shopify app (e.g. Klaviyo, Rebuy)"),
+        pixel: z
+          .string()
+          .optional()
+          .describe("Filter by tracking pixel (e.g. Meta Pixel, Triple Whale)"),
+        shopify_app: z
+          .string()
+          .optional()
+          .describe("Filter by installed Shopify app (e.g. Klaviyo, Rebuy)"),
         min_active_ads: z.number().int().min(0).optional(),
         min_monthly_visits: z.number().int().min(0).optional(),
         sort_by: z
@@ -145,6 +372,13 @@ export function createFlakeMcpServer(baseOrigin: string): McpServer {
           .optional(),
         limit: z.number().int().min(1).max(100).optional(),
       },
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+      _meta: { ui: { resourceUri: FLAKE_UI_RESOURCE_URI } },
     },
     async (args) => {
       let brands = await loadAllBrands();
@@ -208,55 +442,107 @@ export function createFlakeMcpServer(baseOrigin: string): McpServer {
       });
 
       const limit = Math.min(100, Math.max(1, args.limit || 25));
-      return jsonResult({
-        total_matched: brands.length,
-        returned: Math.min(limit, brands.length),
-        shops: brands.slice(0, limit).map(serializeBrandSummary),
-      });
+      const shops = brands.slice(0, limit).map((b) => serializeBrandSummary(b, baseOrigin));
+
+      const topNames = shops
+        .slice(0, 6)
+        .map((s) => `${s.name} (${s.active_ads_count} ads, ${s.formatted_monthly_revenue}/md)`)
+        .join(" | ");
+
+      return appViewResult(
+        `Fandt ${brands.length} shops (viser ${shops.length}): ${topNames || "ingen match"}.`,
+        {
+          view: "shops",
+          app_url: baseOrigin,
+          total_matched: brands.length,
+          returned: shops.length,
+          filters: {
+            market: args.market || "ALL",
+            query: args.query,
+            pixel: args.pixel,
+            shopify_app: args.shopify_app,
+            sort_by: sortBy,
+          },
+          shops,
+        }
+      );
     }
   );
 
   // =========================================================================
-  // 3. get_shop_intelligence
+  // 4. get_shop_intelligence
   // =========================================================================
-  server.registerTool(
+  registerAppTool(
+    server,
     "get_shop_intelligence",
     {
       title: "Get Shop Intelligence Dossier",
       description:
-        "Returns the complete intelligence dossier for a brand/shop (by ID, name, or domain): traffic, Tranco rank, Trustpilot, DKK monthly revenue & AOV, pixels, Shopify apps, bestsellers, latest products, hidden sitemap funnels, audience demographics, DTC offer strategy, and top 5 ranked ads.",
+        "Returns the complete intelligence dossier for a brand/shop (by ID, name, or domain): traffic, Tranco rank, Trustpilot, DKK monthly revenue & AOV, pixels, Shopify apps, bestsellers, latest products, hidden sitemap funnels, audience demographics, DTC offer strategy, and top ranked ads.",
       inputSchema: {
-        brand: z.string().min(1).describe("Brand ID, name (e.g. 'Mellow'), or domain (e.g. 'thenap.dk')"),
+        brand: z
+          .string()
+          .min(1)
+          .describe("Brand ID, name (e.g. 'Mellow'), or domain (e.g. 'thenap.dk')"),
       },
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+      _meta: { ui: { resourceUri: FLAKE_UI_RESOURCE_URI } },
     },
     async ({ brand: brandQuery }) => {
       const brand = await resolveBrand(brandQuery);
       if (!brand) {
-        return jsonResult(
-          { error: `No tracked shop matched "${brandQuery}". Try list_shops first.` },
-          true
+        return errorViewResult(
+          `Ingen tracked shop matchede "${brandQuery}". Prøv list_shops først.`,
+          "get_shop_intelligence"
         );
       }
-      const brandAds = await loadAdsForBrand(brand.id);
-      return jsonResult(serializeBrandDetail(brand, brandAds));
+
+      const [brandAds, folders, allAds] = await Promise.all([
+        loadAdsForBrand(brand.id),
+        loadFolders(),
+        loadAllAds(),
+      ]);
+      const detail = serializeBrandDetail(brand, brandAds, baseOrigin);
+
+      return appViewResult(
+        `${detail.name} (${detail.website_url}, ${detail.market}): ${detail.active_ads_count} aktive ads, est. ${detail.revenue_estimate.formatted_revenue}/md, AOV ${detail.revenue_estimate.formatted_aov}, offer: ${detail.offer_strategy.primary_stack}.`,
+        {
+          view: "shop_detail",
+          app_url: baseOrigin,
+          shop: detail,
+          folders: enrichFolders(folders, allAds, baseOrigin),
+        }
+      );
     }
   );
 
   // =========================================================================
-  // 4. search_ads
+  // 5. search_ads
   // =========================================================================
-  server.registerTool(
+  registerAppTool(
+    server,
     "search_ads",
     {
       title: "Search & Rank Ads",
       description:
         "Search and filter across all deduplicated Meta Ads in Flake by keyword, brand, market, media format, platform, target country, gender, age bucket, minimum reach, active days, scaled-only (3+ variants), transcript availability, dedicated LP, or folder.",
       inputSchema: {
-        query: z.string().optional().describe("Search across copy, headline, spoken hook, transcript, LP URL, notes"),
+        query: z
+          .string()
+          .optional()
+          .describe("Search across copy, headline, spoken hook, transcript, LP URL, notes"),
         brand: z.string().optional().describe("Brand ID, name, or domain"),
         market: z.enum(["ALL", "DK", "US", "EU", "GLOBAL"]).optional(),
         media_type: z.enum(["all", "video", "image", "carousel"]).optional(),
-        platform: z.string().optional().describe("e.g. Facebook, Instagram, Audience Network, Messenger"),
+        platform: z
+          .string()
+          .optional()
+          .describe("e.g. Facebook, Instagram, Audience Network, Messenger"),
         country: z.string().optional().describe("2-letter country code (e.g. DK, US, SE, DE, GB)"),
         gender: z.enum(["all", "Women", "Men", "All"]).optional(),
         age_bucket: z.enum(["all", "18-24", "25-34", "35-44", "45-54", "55+"]).optional(),
@@ -270,23 +556,129 @@ export function createFlakeMcpServer(baseOrigin: string): McpServer {
         limit: z.number().int().min(1).max(50).optional(),
         offset: z.number().int().min(0).optional(),
       },
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+      _meta: { ui: { resourceUri: FLAKE_UI_RESOURCE_URI } },
     },
     async (args) => {
-      const result = await searchAndRankAds(args);
-      return jsonResult({
-        total_matched: result.totalMatched,
-        offset: result.offset,
-        limit: result.limit,
-        resolved_brand: result.resolvedBrand,
-        ads: result.items,
-      });
+      const [result, folders, allAds] = await Promise.all([
+        searchAndRankAds({ ...args, baseOrigin }),
+        loadFolders(),
+        loadAllAds(),
+      ]);
+
+      const preview = result.items
+        .slice(0, 4)
+        .map((a) => `${a.brand_name}: "${a.headline || a.hook_0_3s || a.id}" (${a.media_type}, ${a.active_days}d)`)
+        .join(" | ");
+
+      return appViewResult(
+        `Fandt ${result.totalMatched} annoncer (viser ${result.items.length} fra offset ${result.offset}): ${preview || "ingen match"}.`,
+        {
+          view: "ads",
+          app_url: baseOrigin,
+          total_matched: result.totalMatched,
+          offset: result.offset,
+          limit: result.limit,
+          resolved_brand: result.resolvedBrand,
+          filters: {
+            query: args.query,
+            brand: args.brand,
+            market: args.market || "ALL",
+            media_type: args.media_type || "all",
+            scaled_only: args.scaled_only,
+            dedicated_lp_only: args.dedicated_lp_only,
+            sort_by: args.sort_by || "top",
+            folder_id: args.folder_id,
+          },
+          ads: result.items,
+          folders: enrichFolders(folders, allAds, baseOrigin),
+        }
+      );
     }
   );
 
   // =========================================================================
-  // 5. get_ad_details
+  // 6. get_winning_ads_leaderboard (NEW)
   // =========================================================================
-  server.registerTool(
+  registerAppTool(
+    server,
+    "get_winning_ads_leaderboard",
+    {
+      title: "Winning Ads Leaderboard",
+      description:
+        "Returns the highest-ranked winning Meta Ads leaderboard in Flake scored by scaling variants, active runtime, and EU reach / estimated DKK spend.",
+      inputSchema: {
+        market: z.enum(["ALL", "DK", "US", "EU", "GLOBAL"]).optional(),
+        media_type: z.enum(["all", "video", "image", "carousel"]).optional(),
+        min_active_days: z.number().int().min(0).optional(),
+        scaled_only: z.boolean().optional(),
+        limit: z.number().int().min(1).max(40).optional(),
+      },
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+      _meta: { ui: { resourceUri: FLAKE_UI_RESOURCE_URI } },
+    },
+    async (args) => {
+      const limit = Math.min(40, Math.max(1, args.limit || 15));
+      const [result, folders, allAds] = await Promise.all([
+        searchAndRankAds({
+          market: args.market || "ALL",
+          media_type: args.media_type || "all",
+          min_active_days: args.min_active_days,
+          scaled_only: args.scaled_only,
+          sort_by: "top",
+          limit,
+          offset: 0,
+          baseOrigin,
+        }),
+        loadFolders(),
+        loadAllAds(),
+      ]);
+
+      const preview = result.items
+        .slice(0, 5)
+        .map(
+          (a, idx) =>
+            `#${idx + 1} ${a.brand_name} (${a.active_days}d, ${a.duplicated_count}x): ${a.headline || a.hook_0_3s || a.id}`
+        )
+        .join(" | ");
+
+      return appViewResult(
+        `Top ${result.items.length} Winning Ads (${args.market || "ALL"}): ${preview}`,
+        {
+          view: "leaderboard",
+          app_url: baseOrigin,
+          total_matched: result.totalMatched,
+          offset: 0,
+          limit,
+          resolved_brand: null,
+          filters: {
+            market: args.market || "ALL",
+            media_type: args.media_type || "all",
+            scaled_only: args.scaled_only,
+            sort_by: "top",
+          },
+          ads: result.items,
+          folders: enrichFolders(folders, allAds, baseOrigin),
+        }
+      );
+    }
+  );
+
+  // =========================================================================
+  // 7. get_ad_details
+  // =========================================================================
+  registerAppTool(
+    server,
     "get_ad_details",
     {
       title: "Get Ad Details",
@@ -295,17 +687,25 @@ export function createFlakeMcpServer(baseOrigin: string): McpServer {
       inputSchema: {
         ad_id: z.string().min(1).describe("Internal ad ID or Meta Ad Library external_ad_id"),
       },
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+      _meta: { ui: { resourceUri: FLAKE_UI_RESOURCE_URI } },
     },
     async ({ ad_id }) => {
       const ad = await loadAdByIdOrExternalId(ad_id);
       if (!ad) {
-        return jsonResult({ error: `Ad not found for ID "${ad_id}".` }, true);
+        return errorViewResult(`Annonce ikke fundet for ID "${ad_id}".`, "get_ad_details");
       }
 
-      const [brand, brandAds, folders] = await Promise.all([
+      const [brand, brandAds, folders, allAds] = await Promise.all([
         resolveBrand(ad.brand_id),
         loadAdsForBrand(ad.brand_id),
         loadFolders(),
+        loadAllAds(),
       ]);
 
       const rankIndex = buildAdRankIndex(
@@ -319,12 +719,36 @@ export function createFlakeMcpServer(baseOrigin: string): McpServer {
       const audience = summarizeAdAudience(ad);
       const folderMap = new Map(folders.map((f) => [f.id, f.name]));
 
-      return jsonResult({
+      const safeThumb =
+        toMcpSafeImageUrl(ad.thumbnail_url || ad.fallback_image_url, baseOrigin) || "";
+      const safeMediaUrl =
+        ad.media_type === "video"
+          ? ad.media_url
+          : toMcpSafeImageUrl(ad.media_url, baseOrigin) || safeThumb;
+
+      const safeCarousel = Array.isArray(ad.carousel_cards)
+        ? ad.carousel_cards.map((card) => {
+            const cThumb = toMcpSafeImageUrl(card.thumbnail_url, baseOrigin) || safeThumb;
+            const cMedia =
+              card.media_type === "video"
+                ? card.media_url
+                : toMcpSafeImageUrl(card.media_url, baseOrigin) || cThumb;
+            return {
+              ...card,
+              thumbnail_url: cThumb,
+              media_url: cMedia,
+            };
+          })
+        : null;
+
+      const adDetail: McpAdDetail = {
         id: ad.id,
         external_ad_id: ad.external_ad_id || null,
         brand_id: ad.brand_id,
         brand_name: ad.brand_name,
         brand_handle: ad.brand_handle,
+        brand_logo_url:
+          toMcpSafeImageUrl(ad.brand_logo_url || brand?.logo_url, baseOrigin) || null,
         market: ad.market,
         source_type: ad.source_type,
         source_url: ad.source_url,
@@ -332,10 +756,10 @@ export function createFlakeMcpServer(baseOrigin: string): McpServer {
         display_format: ad.display_format || null,
         aspect_ratio: ad.aspect_ratio,
         duration_seconds: ad.duration_seconds ?? null,
-        media_url: ad.media_url,
+        media_url: safeMediaUrl,
         audio_url: ad.audio_url || null,
-        thumbnail_url: ad.thumbnail_url,
-        carousel_cards: ad.carousel_cards || null,
+        thumbnail_url: safeThumb,
+        carousel_cards: safeCarousel,
         headline: ad.headline,
         primary_text: ad.primary_text,
         link_description: ad.link_description || null,
@@ -353,8 +777,16 @@ export function createFlakeMcpServer(baseOrigin: string): McpServer {
         transcript: ad.ai_transcript || null,
         hook_0_3s: ad.ai_hook_verbal || ad.extracted_hook || null,
         creative_analysis: localAnalysis,
-        audience: audience.hasData ? audience : null,
-        raw_audience_breakdown: ad.audience_breakdown || null,
+        audience: audience.hasData
+          ? {
+              headline: audience.headline,
+              totalReach: audience.totalReach,
+              femalePct: audience.femalePct,
+              malePct: audience.malePct,
+              coreAgeSpan: audience.coreAgeSpan,
+              countries: audience.countries,
+            }
+          : null,
         tags: ad.tags || [],
         user_notes: ad.user_notes || "",
         is_favorite: Boolean(ad.is_favorite),
@@ -362,24 +794,45 @@ export function createFlakeMcpServer(baseOrigin: string): McpServer {
           id,
           name: folderMap.get(id) || id,
         })),
-      });
+        all_folders: enrichFolders(folders, allAds, baseOrigin),
+      };
+
+      return appViewResult(
+        `Ad ${ad.id} (${ad.brand_name}, ${ad.media_type}): "${ad.headline || ad.primary_text.slice(0, 70)}", aktiv ${activeDays}d, ${ad.duplicated_count || 1} varianter${spend ? `, est. spend ${spend.formattedTotal}` : ""}.`,
+        {
+          view: "ad_detail",
+          app_url: baseOrigin,
+          ad: adDetail,
+        }
+      );
     }
   );
 
   // =========================================================================
-  // 6. get_shop_hooks_and_funnels
+  // 8. get_shop_hooks_and_funnels
   // =========================================================================
-  server.registerTool(
+  registerAppTool(
+    server,
     "get_shop_hooks_and_funnels",
     {
       title: "Get Hooks & Landing Page Funnels",
       description:
         "Extracts spoken 0-3s video hooks, top headlines, dedicated ad landing pages (with active ad counts & funnel classification), and hidden Shopify sitemap funnels for a specific shop or across a market.",
       inputSchema: {
-        brand: z.string().optional().describe("Brand ID, name, or domain (omit to scan market-wide)"),
+        brand: z
+          .string()
+          .optional()
+          .describe("Brand ID, name, or domain (omit to scan market-wide)"),
         market: z.enum(["ALL", "DK", "US"]).optional(),
         limit: z.number().int().min(1).max(60).optional(),
       },
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+      _meta: { ui: { resourceUri: FLAKE_UI_RESOURCE_URI } },
     },
     async ({ brand: brandQuery, market, limit = 25 }) => {
       let targetBrand = null;
@@ -388,7 +841,10 @@ export function createFlakeMcpServer(baseOrigin: string): McpServer {
       if (brandQuery?.trim()) {
         targetBrand = await resolveBrand(brandQuery);
         if (!targetBrand) {
-          return jsonResult({ error: `Shop not found: "${brandQuery}"` }, true);
+          return errorViewResult(
+            `Shop ikke fundet: "${brandQuery}"`,
+            "get_shop_hooks_and_funnels"
+          );
         }
         ads = await loadAdsForBrand(targetBrand.id);
       } else {
@@ -436,17 +892,17 @@ export function createFlakeMcpServer(baseOrigin: string): McpServer {
         if (!ad.landing_page_url) continue;
         if (!isDedicatedLandingPage(ad.landing_page_path, ad.landing_page_url)) continue;
         const cleanUrl = ad.landing_page_url.split("?")[0];
-        let path = ad.landing_page_path || "/";
+        let lpPath = ad.landing_page_path || "/";
         try {
-          path = new URL(cleanUrl).pathname || "/";
+          lpPath = new URL(cleanUrl).pathname || "/";
         } catch {
-          // keep
+          // keep fallback
         }
         const key = cleanUrl.toLowerCase();
         const cur = lpGroups.get(key) || {
           url: cleanUrl,
-          path,
-          funnel_type: classifyFunnelType(cleanUrl, path),
+          path: lpPath,
+          funnel_type: classifyFunnelType(cleanUrl, lpPath),
           ads_count: 0,
           total_variants: 0,
           sample_ad_ids: [],
@@ -472,24 +928,32 @@ export function createFlakeMcpServer(baseOrigin: string): McpServer {
           sample_ad_ids: g.sample_ad_ids,
         }));
 
-      return jsonResult({
-        scope: targetBrand
-          ? { brand_id: targetBrand.id, brand_name: targetBrand.name }
-          : { market: market || "ALL" },
-        total_ads_scanned: ads.length,
-        spoken_hooks: spokenHooks,
-        dedicated_landing_pages: dedicatedLandingPages,
-        discovered_sitemap_funnels: targetBrand
-          ? targetBrand.discovered_landing_pages || []
-          : undefined,
-      });
+      const sitemapFunnels = targetBrand
+        ? (targetBrand.discovered_landing_pages || []).slice(0, 30)
+        : undefined;
+
+      return appViewResult(
+        `Hooks & Funnels (${targetBrand ? targetBrand.name : market || "ALL"}): ${spokenHooks.length} 0-3s spoken hooks og ${dedicatedLandingPages.length} dedikerede landing pages fundet blandt ${ads.length} ads.`,
+        {
+          view: "hooks_funnels",
+          app_url: baseOrigin,
+          scope: targetBrand
+            ? { brand_id: targetBrand.id, brand_name: targetBrand.name }
+            : { market: market || "ALL" },
+          total_ads_scanned: ads.length,
+          spoken_hooks: spokenHooks,
+          dedicated_landing_pages: dedicatedLandingPages,
+          discovered_sitemap_funnels: sitemapFunnels,
+        }
+      );
     }
   );
 
   // =========================================================================
-  // 7. compare_shops
+  // 9. compare_shops
   // =========================================================================
-  server.registerTool(
+  registerAppTool(
+    server,
     "compare_shops",
     {
       title: "Compare Shops Side-by-Side",
@@ -502,14 +966,21 @@ export function createFlakeMcpServer(baseOrigin: string): McpServer {
           .max(5)
           .describe("List of 2-5 brand names, domains, or IDs to compare"),
       },
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+      _meta: { ui: { resourceUri: FLAKE_UI_RESOURCE_URI } },
     },
     async ({ brands: brandQueries }) => {
       const resolved = await Promise.all(brandQueries.map((q) => resolveBrand(q)));
       const missing = brandQueries.filter((_, idx) => !resolved[idx]);
       if (missing.length > 0) {
-        return jsonResult(
-          { error: `Could not resolve shop(s): ${missing.join(", ")}` },
-          true
+        return errorViewResult(
+          `Kunne ikke finde følgende shop(s): ${missing.join(", ")}`,
+          "compare_shops"
         );
       }
 
@@ -525,6 +996,7 @@ export function createFlakeMcpServer(baseOrigin: string): McpServer {
           id: b.id,
           name: b.name,
           website_url: b.website_url,
+          logo_url: toMcpSafeImageUrl(b.logo_url, baseOrigin) || null,
           market: b.market,
           active_ads_count: b.active_ads_count ?? bAds.length,
           unique_ads_in_db: bAds.length,
@@ -556,54 +1028,65 @@ export function createFlakeMcpServer(baseOrigin: string): McpServer {
         pixelSets.every((s) => s.has(px))
       );
 
-      return jsonResult({
-        shops: comparisons,
-        tech_overlap: {
-          shared_pixels: sharedPixels,
-          shared_shopify_apps: sharedApps,
-        },
-      });
+      const summary = comparisons
+        .map((c) => `${c.name}: ${c.active_ads_count} ads, ${c.formatted_revenue}/md`)
+        .join(" vs ");
+
+      return appViewResult(
+        `Sammenligning af ${comparisons.length} shops — ${summary}. Fælles apps: ${sharedApps.join(", ") || "ingen"}.`,
+        {
+          view: "compare",
+          app_url: baseOrigin,
+          shops: comparisons,
+          tech_overlap: {
+            shared_pixels: sharedPixels,
+            shared_shopify_apps: sharedApps,
+          },
+        }
+      );
     }
   );
 
   // =========================================================================
-  // 8. list_folders
+  // 10. list_folders
   // =========================================================================
-  server.registerTool(
+  registerAppTool(
+    server,
     "list_folders",
     {
       title: "List Swipe-File Folders",
       description:
-        "Lists all user swipe-file folders in Flake with saved ad counts and preview headlines.",
+        "Lists all user swipe-file folders in Flake with saved ad counts and visual thumbnail previews.",
       inputSchema: {},
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+      _meta: { ui: { resourceUri: FLAKE_UI_RESOURCE_URI } },
     },
     async () => {
       const [folders, allAds] = await Promise.all([loadFolders(), loadAllAds()]);
-      const enriched = folders.map((f) => {
-        const saved = allAds.filter((a) => (a.board_ids || []).includes(f.id));
-        return {
-          ...f,
-          saved_ads_count: saved.length,
-          preview_ads: saved.slice(0, 3).map((a) => ({
-            id: a.id,
-            brand_name: a.brand_name,
-            media_type: a.media_type,
-            headline: a.headline,
-          })),
-        };
-      });
+      const enriched = enrichFolders(folders, allAds, baseOrigin);
 
-      return jsonResult({
-        total_folders: enriched.length,
-        folders: enriched,
-      });
+      return appViewResult(
+        `${enriched.length} swipe-file mapper: ${enriched.map((f) => `${f.name} (${f.saved_ads_count ?? 0})`).join(", ") || "ingen endnu"}.`,
+        {
+          view: "folders",
+          app_url: baseOrigin,
+          total_folders: enriched.length,
+          folders: enriched,
+        }
+      );
     }
   );
 
   // =========================================================================
-  // 9. get_folder_ads
+  // 11. get_folder_ads
   // =========================================================================
-  server.registerTool(
+  registerAppTool(
+    server,
     "get_folder_ads",
     {
       title: "Get Ads in Folder",
@@ -614,36 +1097,55 @@ export function createFlakeMcpServer(baseOrigin: string): McpServer {
         folder_name: z.string().optional(),
         limit: z.number().int().min(1).max(100).optional(),
       },
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+      _meta: { ui: { resourceUri: FLAKE_UI_RESOURCE_URI } },
     },
     async ({ folder_id, folder_name, limit = 50 }) => {
       const folder = await resolveFolder(folder_id, folder_name);
       if (!folder) {
-        return jsonResult(
-          { error: "Folder not found. Use list_folders to see available folders." },
-          true
+        return errorViewResult(
+          "Mappe ikke fundet. Brug list_folders for at se tilgængelige mapper.",
+          "get_folder_ads"
         );
       }
 
-      const [brands, allAds] = await Promise.all([loadAllBrands(), loadAllAds()]);
+      const [brands, allAds, folders] = await Promise.all([
+        loadAllBrands(),
+        loadAllAds(),
+        loadFolders(),
+      ]);
       const folderAds = dedupeAds(
         allAds.filter((a) => (a.board_ids || []).includes(folder.id))
       );
       const rankIndex = buildAdRankIndex(folderAds, brands);
+      const serialized = folderAds
+        .slice(0, Math.min(100, limit))
+        .map((a) => serializeAdSummary(a, rankIndex.get(a.id), baseOrigin));
 
-      return jsonResult({
-        folder,
-        total_ads: folderAds.length,
-        ads: folderAds
-          .slice(0, Math.min(100, limit))
-          .map((a) => serializeAdSummary(a, rankIndex.get(a.id))),
-      });
+      return appViewResult(
+        `Mappe "${folder.name}": ${folderAds.length} gemte kreativer (viser ${serialized.length}).`,
+        {
+          view: "folder_ads",
+          app_url: baseOrigin,
+          folder: { ...folder, saved_ads_count: folderAds.length },
+          total_ads: folderAds.length,
+          ads: serialized,
+          folders: enrichFolders(folders, allAds, baseOrigin),
+        }
+      );
     }
   );
 
   // =========================================================================
-  // 10. manage_folder
+  // 12. manage_folder
   // =========================================================================
-  server.registerTool(
+  registerAppTool(
+    server,
     "manage_folder",
     {
       title: "Create, Update, or Delete Folder",
@@ -656,17 +1158,24 @@ export function createFlakeMcpServer(baseOrigin: string): McpServer {
         description: z.string().optional(),
         accent_color: z.string().optional().describe("Hex color e.g. #0027eb"),
       },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
+      _meta: { ui: { resourceUri: FLAKE_UI_RESOURCE_URI } },
     },
     async (args) => {
       const supabase = getSupabaseServerClient();
       if (!supabase) {
-        return jsonResult({ error: "Supabase is not configured on the server." }, true);
+        return errorViewResult("Supabase er ikke konfigureret på serveren.", "manage_folder");
       }
 
       if (args.action === "create") {
         const name = args.name?.trim();
         if (!name) {
-          return jsonResult({ error: "name is required when action='create'." }, true);
+          return errorViewResult("name er påkrævet når action='create'.", "manage_folder");
         }
         const folder: Board = {
           id: `folder-${Date.now()}`,
@@ -678,13 +1187,23 @@ export function createFlakeMcpServer(baseOrigin: string): McpServer {
         const { error } = await supabase
           .from("adtrack_folders")
           .upsert(toFolderRow(folder), { onConflict: "id" });
-        if (error) return jsonResult({ error: error.message }, true);
-        return jsonResult({ ok: true, action: "created", folder });
+        if (error) return errorViewResult(error.message, "manage_folder");
+
+        invalidateMcpCache();
+        const [folders, allAds] = await Promise.all([loadFolders(), loadAllAds()]);
+        return appViewResult(`Oprettede mappe "${folder.name}" (${folder.id}).`, {
+          view: "folder_action",
+          app_url: baseOrigin,
+          ok: true,
+          action: "created",
+          folder,
+          folders: enrichFolders(folders, allAds, baseOrigin),
+        });
       }
 
       const existing = await resolveFolder(args.folder_id, args.name);
       if (!existing) {
-        return jsonResult({ error: "Target folder not found." }, true);
+        return errorViewResult("Målmappe ikke fundet.", "manage_folder");
       }
 
       if (args.action === "delete") {
@@ -692,8 +1211,18 @@ export function createFlakeMcpServer(baseOrigin: string): McpServer {
           .from("adtrack_folders")
           .delete()
           .eq("id", existing.id);
-        if (error) return jsonResult({ error: error.message }, true);
-        return jsonResult({ ok: true, action: "deleted", folder_id: existing.id });
+        if (error) return errorViewResult(error.message, "manage_folder");
+
+        invalidateMcpCache();
+        const [folders, allAds] = await Promise.all([loadFolders(), loadAllAds()]);
+        return appViewResult(`Slettede mappe "${existing.name}" (${existing.id}).`, {
+          view: "folder_action",
+          app_url: baseOrigin,
+          ok: true,
+          action: "deleted",
+          folder_id: existing.id,
+          folders: enrichFolders(folders, allAds, baseOrigin),
+        });
       }
 
       const updated: Board = {
@@ -706,15 +1235,26 @@ export function createFlakeMcpServer(baseOrigin: string): McpServer {
       const { error } = await supabase
         .from("adtrack_folders")
         .upsert(toFolderRow(updated), { onConflict: "id" });
-      if (error) return jsonResult({ error: error.message }, true);
-      return jsonResult({ ok: true, action: "updated", folder: updated });
+      if (error) return errorViewResult(error.message, "manage_folder");
+
+      invalidateMcpCache();
+      const [folders, allAds] = await Promise.all([loadFolders(), loadAllAds()]);
+      return appViewResult(`Opdaterede mappe "${updated.name}" (${updated.id}).`, {
+        view: "folder_action",
+        app_url: baseOrigin,
+        ok: true,
+        action: "updated",
+        folder: updated,
+        folders: enrichFolders(folders, allAds, baseOrigin),
+      });
     }
   );
 
   // =========================================================================
-  // 11. save_ad_to_folder
+  // 13. save_ad_to_folder
   // =========================================================================
-  server.registerTool(
+  registerAppTool(
+    server,
     "save_ad_to_folder",
     {
       title: "Save or Remove Ad from Folder",
@@ -728,11 +1268,18 @@ export function createFlakeMcpServer(baseOrigin: string): McpServer {
         user_notes: z.string().optional(),
         is_favorite: z.boolean().optional(),
       },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+      _meta: { ui: { resourceUri: FLAKE_UI_RESOURCE_URI } },
     },
     async (args) => {
       const supabase = getSupabaseServerClient();
       if (!supabase) {
-        return jsonResult({ error: "Supabase is not configured on the server." }, true);
+        return errorViewResult("Supabase er ikke konfigureret på serveren.", "save_ad_to_folder");
       }
 
       const [ad, folder] = await Promise.all([
@@ -741,12 +1288,12 @@ export function createFlakeMcpServer(baseOrigin: string): McpServer {
       ]);
 
       if (!ad) {
-        return jsonResult({ error: `Ad "${args.ad_id}" not found.` }, true);
+        return errorViewResult(`Annonce "${args.ad_id}" ikke fundet.`, "save_ad_to_folder");
       }
       if (!folder) {
-        return jsonResult(
-          { error: "Folder not found. Provide valid folder_id or folder_name." },
-          true
+        return errorViewResult(
+          "Mappe ikke fundet. Angiv gyldig folder_id eller folder_name.",
+          "save_ad_to_folder"
         );
       }
 
@@ -773,27 +1320,40 @@ export function createFlakeMcpServer(baseOrigin: string): McpServer {
         .from("adtrack_ads")
         .upsert(toAdRow(updatedAd), { onConflict: "id" });
 
-      if (error) return jsonResult({ error: error.message }, true);
+      if (error) return errorViewResult(error.message, "save_ad_to_folder");
 
-      return jsonResult({
-        ok: true,
-        action: args.action,
-        ad_id: updatedAd.id,
-        folder: { id: folder.id, name: folder.name },
-        board_ids: updatedAd.board_ids,
-      });
+      invalidateMcpCache();
+      const [folders, allAds] = await Promise.all([loadFolders(), loadAllAds()]);
+
+      return appViewResult(
+        args.action === "add"
+          ? `Gemte annonce ${updatedAd.id} (${updatedAd.brand_name}) i "${folder.name}".`
+          : `Fjernede annonce ${updatedAd.id} fra "${folder.name}".`,
+        {
+          view: "save_ad_action",
+          app_url: baseOrigin,
+          ok: true,
+          action: args.action,
+          ad_id: updatedAd.id,
+          ad: serializeAdSummary(updatedAd, undefined, baseOrigin),
+          folder: { id: folder.id, name: folder.name },
+          board_ids: updatedAd.board_ids,
+          folders: enrichFolders(folders, allAds, baseOrigin),
+        }
+      );
     }
   );
 
   // =========================================================================
-  // 12. update_ad_notes
+  // 14. update_ad_notes
   // =========================================================================
-  server.registerTool(
+  registerAppTool(
+    server,
     "update_ad_notes",
     {
       title: "Update Ad Notes & Tags",
       description:
-        "Updates or appends creative strategist notes (user_notes) and/or tags on an ad in Supabase adtrack_ads.",
+        "Updates or appends creative strategist notes (user_notes), tags, and/or favorite state on an ad in Supabase adtrack_ads.",
       inputSchema: {
         ad_id: z.string().min(1),
         user_notes: z.string().optional(),
@@ -801,16 +1361,23 @@ export function createFlakeMcpServer(baseOrigin: string): McpServer {
         tags: z.array(z.string()).optional(),
         is_favorite: z.boolean().optional(),
       },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+      _meta: { ui: { resourceUri: FLAKE_UI_RESOURCE_URI } },
     },
     async (args) => {
       const supabase = getSupabaseServerClient();
       if (!supabase) {
-        return jsonResult({ error: "Supabase is not configured on the server." }, true);
+        return errorViewResult("Supabase er ikke konfigureret på serveren.", "update_ad_notes");
       }
 
       const ad = await loadAdByIdOrExternalId(args.ad_id);
       if (!ad) {
-        return jsonResult({ error: `Ad "${args.ad_id}" not found.` }, true);
+        return errorViewResult(`Annonce "${args.ad_id}" ikke fundet.`, "update_ad_notes");
       }
 
       let nextNotes = ad.user_notes || "";
@@ -838,22 +1405,31 @@ export function createFlakeMcpServer(baseOrigin: string): McpServer {
         .from("adtrack_ads")
         .upsert(toAdRow(updatedAd), { onConflict: "id" });
 
-      if (error) return jsonResult({ error: error.message }, true);
+      if (error) return errorViewResult(error.message, "update_ad_notes");
 
-      return jsonResult({
-        ok: true,
-        ad_id: updatedAd.id,
-        user_notes: updatedAd.user_notes,
-        tags: updatedAd.tags,
-        is_favorite: updatedAd.is_favorite,
-      });
+      invalidateMcpCache();
+
+      return appViewResult(
+        `Opdaterede noter & tags på ${updatedAd.id} (${updatedAd.brand_name}).`,
+        {
+          view: "notes_action",
+          app_url: baseOrigin,
+          ok: true,
+          ad_id: updatedAd.id,
+          ad: serializeAdSummary(updatedAd, undefined, baseOrigin),
+          user_notes: updatedAd.user_notes || "",
+          tags: updatedAd.tags || [],
+          is_favorite: Boolean(updatedAd.is_favorite),
+        }
+      );
     }
   );
 
   // =========================================================================
-  // 13. audit_landing_page
+  // 15. audit_landing_page
   // =========================================================================
-  server.registerTool(
+  registerAppTool(
+    server,
     "audit_landing_page",
     {
       title: "Audit Live Landing Page",
@@ -862,18 +1438,34 @@ export function createFlakeMcpServer(baseOrigin: string): McpServer {
       inputSchema: {
         url: z.string().url().describe("Full https:// landing page URL to audit"),
       },
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: true,
+      },
+      _meta: { ui: { resourceUri: FLAKE_UI_RESOURCE_URI } },
     },
     async ({ url }) => {
       const res = await auditLandingPage(url);
-      if (!res.ok) return jsonResult({ error: res.message }, true);
-      return jsonResult(res.audit);
+      if (!res.ok) return errorViewResult(res.message, "audit_landing_page");
+
+      return appViewResult(
+        `LP Audit (${res.audit.httpStatus}, ${res.audit.responseMs}ms, ${res.audit.funnelType}): ${res.audit.title || res.audit.finalUrl} — Signaler: ${res.audit.conversionSignals.join(", ") || "ingen"}.`,
+        {
+          view: "lp_audit",
+          app_url: baseOrigin,
+          audit: res.audit,
+        }
+      );
     }
   );
 
   // =========================================================================
-  // 14. transcribe_ad_video
+  // 16. transcribe_ad_video
   // =========================================================================
-  server.registerTool(
+  registerAppTool(
+    server,
     "transcribe_ad_video",
     {
       title: "Transcribe Video Ad",
@@ -885,12 +1477,19 @@ export function createFlakeMcpServer(baseOrigin: string): McpServer {
         market: z.enum(["DK", "US", "EU", "GLOBAL"]).optional(),
         force: z.boolean().optional().describe("Re-transcribe even if cached transcript exists"),
       },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: true,
+      },
+      _meta: { ui: { resourceUri: FLAKE_UI_RESOURCE_URI } },
     },
     async (args) => {
       if (!args.ad_id && !args.video_url) {
-        return jsonResult(
-          { error: "Provide either ad_id or video_url." },
-          true
+        return errorViewResult(
+          "Angiv enten ad_id eller video_url.",
+          "transcribe_ad_video"
         );
       }
 
@@ -901,22 +1500,48 @@ export function createFlakeMcpServer(baseOrigin: string): McpServer {
         force: args.force,
       });
 
-      if (!result.ok) return jsonResult(result, true);
-      return jsonResult(result);
+      if (!result.ok) {
+        return errorViewResult(result.message, "transcribe_ad_video");
+      }
+
+      if (args.ad_id && !result.cached) {
+        invalidateMcpCache();
+      }
+
+      const linkedAd = args.ad_id ? await loadAdByIdOrExternalId(args.ad_id) : null;
+
+      return appViewResult(
+        `Transskription (${result.provider}${result.cached ? ", cached" : ""}): 0-3s hook: "${result.hook}". Fuld tekst (${result.transcript.length} tegn).`,
+        {
+          view: "transcript",
+          app_url: baseOrigin,
+          ad_id: args.ad_id,
+          ad: linkedAd ? serializeAdSummary(linkedAd, undefined, baseOrigin) : undefined,
+          provider: result.provider,
+          cached: result.cached,
+          transcript: result.transcript,
+          hook: result.hook,
+          durationSec: result.durationSec,
+        }
+      );
     }
   );
 
   // =========================================================================
-  // 15. scout_brand
+  // 17. scout_brand
   // =========================================================================
-  server.registerTool(
+  registerAppTool(
+    server,
     "scout_brand",
     {
       title: "Scout New Brand / Shop",
       description:
         "Live-scouts a brand or e-commerce domain (Shopify products, pixels, apps, Tranco rank, Trustpilot, SimilarTech traffic, and up to 300 active Meta Ads via ScrapeCreators). Optionally saves the brand and ads into Supabase.",
       inputSchema: {
-        query: z.string().min(1).describe("Brand name or domain URL (e.g. 'thenap.dk' or 'Cushion Lab')"),
+        query: z
+          .string()
+          .min(1)
+          .describe("Brand name or domain URL (e.g. 'thenap.dk' or 'Cushion Lab')"),
         fetch_ads: z.boolean().optional().default(true),
         market: z.enum(["DK", "US", "EU", "GLOBAL"]).optional(),
         save_to_catalog: z
@@ -925,6 +1550,13 @@ export function createFlakeMcpServer(baseOrigin: string): McpServer {
           .default(false)
           .describe("Set true to persist the scouted brand and its ads into Supabase"),
       },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: true,
+      },
+      _meta: { ui: { resourceUri: FLAKE_UI_RESOURCE_URI } },
     },
     async (args) => {
       const scouted = await scoutBrand({
@@ -934,46 +1566,137 @@ export function createFlakeMcpServer(baseOrigin: string): McpServer {
       });
 
       if (!scouted.ok) {
-        return jsonResult({ error: scouted.error }, true);
+        return errorViewResult(scouted.error, "scout_brand");
       }
 
       let savedToSupabase = false;
       if (args.save_to_catalog) {
         const supabase = getSupabaseServerClient();
         if (!supabase) {
-          return jsonResult(
-            { error: "Scout succeeded, but Supabase is not configured for saving." },
-            true
+          return errorViewResult(
+            "Scout lykkedes, men Supabase er ikke konfigureret til at gemme.",
+            "scout_brand"
           );
         }
 
         const { error: bErr } = await supabase
           .from("adtrack_brands")
           .upsert(toBrandRow(scouted.brand), { onConflict: "id" });
-        if (bErr) return jsonResult({ error: bErr.message }, true);
+        if (bErr) return errorViewResult(bErr.message, "scout_brand");
 
         const deduped = dedupeAds(scouted.ads);
         for (let i = 0; i < deduped.length; i += 100) {
           const { error: aErr } = await supabase
             .from("adtrack_ads")
             .upsert(deduped.slice(i, i + 100).map(toAdRow), { onConflict: "id" });
-          if (aErr) return jsonResult({ error: aErr.message }, true);
+          if (aErr) return errorViewResult(aErr.message, "scout_brand");
         }
         savedToSupabase = true;
+        invalidateMcpCache();
       }
 
-      return jsonResult({
-        ok: true,
-        saved_to_catalog: savedToSupabase,
-        discovered: scouted.discovered,
-        brand: serializeBrandSummary(scouted.brand),
-        sample_ads: scouted.ads.slice(0, 5).map((a) => serializeAdSummary(a)),
-      });
+      const serializedBrand = serializeBrandSummary(scouted.brand, baseOrigin);
+      const sampleAds = scouted.ads
+        .slice(0, 6)
+        .map((a) => serializeAdSummary(a, undefined, baseOrigin));
+
+      return appViewResult(
+        `Scouted ${serializedBrand.name} (${serializedBrand.website_url}): ${scouted.discovered.activeAdsCount} aktive ads (${scouted.discovered.adsImported} hentet), ${scouted.discovered.productsFound} produkter, ${scouted.discovered.pixelsFound} pixels${savedToSupabase ? " — GEMT i katalog" : ""}.`,
+        {
+          view: "scout_result",
+          app_url: baseOrigin,
+          query: args.query,
+          saved_to_catalog: savedToSupabase,
+          discovered: scouted.discovered,
+          brand: serializedBrand,
+          sample_ads: sampleAds,
+        }
+      );
     }
   );
 
   // =========================================================================
-  // RESOURCES
+  // 18. import_ad_link (NEW)
+  // =========================================================================
+  registerAppTool(
+    server,
+    "import_ad_link",
+    {
+      title: "Import Ad or Reel URL",
+      description:
+        "Imports an Instagram Reel, TikTok video, or Meta Ad Library link into Flake, optionally assigning it to a swipe-file folder and persisting it to Supabase.",
+      inputSchema: {
+        url: z
+          .string()
+          .url()
+          .describe("Instagram Reel, TikTok, or Meta Ad Library URL to import"),
+        folder_id: z.string().optional(),
+        folder_name: z.string().optional(),
+        save_to_supabase: z.boolean().optional().default(true),
+      },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: true,
+      },
+      _meta: { ui: { resourceUri: FLAKE_UI_RESOURCE_URI } },
+    },
+    async (args) => {
+      const folder =
+        args.folder_id || args.folder_name
+          ? await resolveFolder(args.folder_id, args.folder_name)
+          : null;
+
+      if ((args.folder_id || args.folder_name) && !folder) {
+        return errorViewResult(
+          "Den valgte mappe blev ikke fundet. Brug list_folders for at se mapper.",
+          "import_ad_link"
+        );
+      }
+
+      const imported = await importAdsFromUrls(
+        [args.url],
+        folder ? [folder.id] : []
+      );
+
+      let savedToSupabase = false;
+      if (args.save_to_supabase !== false && imported.ads.length > 0) {
+        const supabase = getSupabaseServerClient();
+        if (supabase) {
+          if (imported.ads.some(isCustomMediaAd)) {
+            await ensureCustomMediaBrand();
+          }
+          const { error } = await supabase
+            .from("adtrack_ads")
+            .upsert(imported.ads.map(toAdRow), { onConflict: "id" });
+          if (error) {
+            return errorViewResult(error.message, "import_ad_link");
+          }
+          savedToSupabase = true;
+          invalidateMcpCache();
+        }
+      }
+
+      const serialized = imported.ads.map((a) => serializeAdSummary(a, undefined, baseOrigin));
+
+      return appViewResult(
+        `Importerede ${serialized.length} kreativ(er) fra ${args.url}${imported.scrapedLive ? " (live scrape)" : " (link fallback)"}${folder ? ` i mappe "${folder.name}"` : ""}${savedToSupabase ? " og gemt i Supabase" : ""}.`,
+        {
+          view: "import_result",
+          app_url: baseOrigin,
+          url: args.url,
+          scrapedLive: imported.scrapedLive,
+          ads: serialized,
+          saved_to_supabase: savedToSupabase,
+          folder: folder ? { id: folder.id, name: folder.name } : null,
+        }
+      );
+    }
+  );
+
+  // =========================================================================
+  // DATA RESOURCES
   // =========================================================================
   server.registerResource(
     "catalog-summary",
@@ -1001,7 +1724,7 @@ export function createFlakeMcpServer(baseOrigin: string): McpServer {
                 shops_count: brands.length,
                 unique_ads_count: ads.length,
                 folders_count: folders.length,
-                shops: brands.slice(0, 25).map(serializeBrandSummary),
+                shops: brands.slice(0, 25).map((b) => serializeBrandSummary(b, baseOrigin)),
               },
               null,
               2
@@ -1021,13 +1744,17 @@ export function createFlakeMcpServer(baseOrigin: string): McpServer {
       mimeType: "application/json",
     },
     async (uri) => {
-      const folders = await loadFolders();
+      const [folders, allAds] = await Promise.all([loadFolders(), loadAllAds()]);
       return {
         contents: [
           {
             uri: uri.href,
             mimeType: "application/json",
-            text: JSON.stringify({ folders }, null, 2),
+            text: JSON.stringify(
+              { folders: enrichFolders(folders, allAds, baseOrigin) },
+              null,
+              2
+            ),
           },
         ],
       };
@@ -1054,7 +1781,7 @@ export function createFlakeMcpServer(baseOrigin: string): McpServer {
           content: {
             type: "text",
             text: `Use Flake MCP tools to analyze "${brand}" end-to-end:
-1. Call \`get_shop_intelligence\` for "${brand}" to get their revenue/AOV estimate, offer strategy, bestsellers, audience demographics, and top 5 ranked ads.
+1. Call \`get_shop_intelligence\` for "${brand}" to get their revenue/AOV estimate, offer strategy, bestsellers, audience demographics, and top ranked ads.
 2. Call \`get_shop_hooks_and_funnels\` for "${brand}" to extract their top 0-3s spoken hooks and dedicated landing pages.
 3. For their #1 or #2 top-ranked video ad, call \`get_ad_details\` (and \`transcribe_ad_video\` if missing a transcript), plus \`audit_landing_page\` on their main dedicated LP.
 4. Synthesize a concrete Creative Strategy Brief with: (a) Winning Offer Stack, (b) Top 5 Hook Variations to test, (c) Script Structure (0-3s hook, problem, proof, CTA), and (d) Landing Page Funnel recommendations.`,

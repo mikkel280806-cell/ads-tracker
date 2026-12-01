@@ -65,9 +65,11 @@ Når du laver landing pagen i Framer:
 }
 ```
 
-### Tilgængelige MCP Tools (15 stk.)
+### Tilgængelige MCP Tools (18 stk. + Interaktive MCP Apps Artifacts)
 
-- **Read & Intelligence (9):** `get_catalog_overview`, `list_shops`, `get_shop_intelligence`, `search_ads`, `get_ad_details`, `get_shop_hooks_and_funnels`, `compare_shops`, `list_folders`, `get_folder_ads`
-- **Actions & Workspace (6):** `manage_folder`, `save_ad_to_folder`, `update_ad_notes`, `audit_landing_page`, `transcribe_ad_video`, `scout_brand`
-- **Resources (2):** `flake://catalog/summary`, `flake://folders`
+Flake MCP Server v2.0.0 implementerer **MCP Apps (SEP-1865)** via UI-ressourcen `ui://flake/app.html` (`text/html;profile=mcp-app`) samt en SSRF-sikret `/api/media-proxy` rute, så alle 18 tools kan rendere interaktive artifacts (shops, video-ads, leaderboards, hooks, sammenligninger, mapper og live actions) direkte i Claude, ChatGPT og Antigravity.
+
+- **Read & Intelligence (11):** `open_flake_workspace`, `get_catalog_overview`, `list_shops`, `get_shop_intelligence`, `search_ads`, `get_winning_ads_leaderboard`, `get_ad_details`, `get_shop_hooks_and_funnels`, `compare_shops`, `list_folders`, `get_folder_ads`
+- **Actions & Workspace (7):** `manage_folder`, `save_ad_to_folder`, `update_ad_notes`, `audit_landing_page`, `transcribe_ad_video`, `scout_brand`, `import_ad_link`
+- **Resources (3):** `ui://flake/app.html`, `flake://catalog/summary`, `flake://folders`
 - **Prompts (2):** `creative-brief-from-competitor`, `winning-hooks-research`
