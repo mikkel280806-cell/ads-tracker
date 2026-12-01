@@ -1,7 +1,13 @@
 import { connection } from "next/server";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { createFlakeMcpServer } from "@/lib/mcp/server";
-import { MCP_CORS_HEADERS, verifyMcpAuth, withCors } from "@/lib/mcp/auth";
+import {
+  buildWwwAuthenticateHeader,
+  MCP_CORS_HEADERS,
+  verifyMcpAuth,
+  withCors,
+} from "@/lib/mcp/auth";
+import { getRequestOrigin } from "@/lib/mcp/oauth";
 import { getMcpEndpointUrl } from "@/lib/site-config";
 
 export const maxDuration = 60;
@@ -15,6 +21,20 @@ function jsonResponse(body: unknown, status = 200, extraHeaders?: Record<string,
       ...(extraHeaders || {}),
     },
   });
+}
+
+function unauthorizedResponse(request: Request, status: number, error: string) {
+  const origin = getRequestOrigin(request);
+  return jsonResponse(
+    {
+      error: "unauthorized",
+      error_description: error,
+    },
+    status,
+    status === 401
+      ? { "WWW-Authenticate": buildWwwAuthenticateHeader(origin) }
+      : undefined
+  );
 }
 
 function normalizeAcceptHeader(request: Request): Request {
@@ -35,15 +55,22 @@ export async function OPTIONS() {
 export async function GET(request: Request) {
   await connection();
   const accept = request.headers.get("accept") || "";
+  const reqOrigin = getRequestOrigin(request);
 
   if (!accept.includes("text/event-stream")) {
-    const reqOrigin = new URL(request.url).origin;
     return jsonResponse({
       name: "Flake MCP Server",
       version: "1.0.0",
       protocol: "streamable-http",
       endpoint: getMcpEndpointUrl(reqOrigin),
-      auth: "Bearer token via Authorization: Bearer <FLAKE_MCP_API_KEY>",
+      auth: [
+        "OAuth 2.1 + PKCE (RFC 9728 / RFC 8414 / RFC 7591)",
+        "Bearer token via Authorization: Bearer <FLAKE_MCP_API_KEY>",
+      ],
+      oauth: {
+        protected_resource: `${reqOrigin}/.well-known/oauth-protected-resource`,
+        authorization_server: `${reqOrigin}/.well-known/oauth-authorization-server`,
+      },
       configured: Boolean(process.env.FLAKE_MCP_API_KEY?.trim()),
       toolsCount: 15,
       resourcesCount: 2,
@@ -53,7 +80,7 @@ export async function GET(request: Request) {
 
   const auth = verifyMcpAuth(request);
   if (!auth.ok) {
-    return jsonResponse({ error: auth.error }, auth.status);
+    return unauthorizedResponse(request, auth.status, auth.error);
   }
 
   return jsonResponse(
@@ -73,10 +100,10 @@ export async function GET(request: Request) {
 export async function POST(request: Request) {
   const auth = verifyMcpAuth(request);
   if (!auth.ok) {
-    return jsonResponse({ error: auth.error }, auth.status);
+    return unauthorizedResponse(request, auth.status, auth.error);
   }
 
-  const reqOrigin = new URL(request.url).origin;
+  const reqOrigin = getRequestOrigin(request);
   const normalizedRequest = normalizeAcceptHeader(request);
   const server = createFlakeMcpServer(reqOrigin);
   const transport = new WebStandardStreamableHTTPServerTransport({
@@ -109,7 +136,7 @@ export async function POST(request: Request) {
 export async function DELETE(request: Request) {
   const auth = verifyMcpAuth(request);
   if (!auth.ok) {
-    return jsonResponse({ error: auth.error }, auth.status);
+    return unauthorizedResponse(request, auth.status, auth.error);
   }
   return jsonResponse({ ok: true, stateless: true }, 200);
 }

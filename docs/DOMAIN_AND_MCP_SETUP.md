@@ -48,7 +48,13 @@ Når du senere bygger landing pagen i Framer:
 
 - **Live Endpoint nu:** `https://ads-tracker-blue.vercel.app/mcp`
 - **Fremtidigt Endpoint:** `https://app.<domain>/mcp`
-- **Autentificering:** `Authorization: Bearer <FLAKE_MCP_API_KEY>` (samme nøgle ligger i Vercel Environment Variables under `FLAKE_MCP_API_KEY`).
+- **Autentificering:** Understøtter både **OAuth 2.1 + PKCE** (RFC 9728 / RFC 8414 / RFC 7591 — krævet af **Gemini**, **ChatGPT** & **Claude.ai**) og direkte `Authorization: Bearer <FLAKE_MCP_API_KEY>` (til **Cursor** / **Antigravity**).
+
+### Gemini / ChatGPT / Claude.ai (Standard OAuth 2.1)
+
+1. Indsæt server-URL'en (`https://ads-tracker-blue.vercel.app/mcp` eller `https://app.<domain>/mcp`).
+2. Klienten opdager automatisk OAuth-metadata via `/.well-known/oauth-protected-resource` og `/.well-known/oauth-authorization-server`.
+3. På Flake OAuth-skærmen indtaster du din `FLAKE_MCP_API_KEY` og klikker **Godkend & forbind**.
 
 ### Antigravity / Cursor (`mcp_config.json` / `.cursor/mcp.json`)
 

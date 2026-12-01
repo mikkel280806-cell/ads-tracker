@@ -98,9 +98,9 @@ export function McpModal({ open, onClose, mcpConfigured }: McpModalProps) {
         ),
       },
       chatgpt: {
-        label: "ChatGPT / Remote",
-        hint: "Brug som Remote Streamable HTTP MCP Connector med Bearer token",
-        code: `Endpoint URL: ${mcpUrl}\nAuth Type: Bearer Token\nHeader: Authorization: Bearer YOUR_FLAKE_MCP_API_KEY\nProtocol: Streamable HTTP (stateless)`,
+        label: "Gemini / ChatGPT / Claude.ai",
+        hint: "Bruger standard OAuth 2.1 + PKCE — indsæt blot MCP-URL og godkend med din nøgle",
+        code: `1. Indsæt Server URL: ${mcpUrl}\n2. Vælg OAuth (standard-OAuth opdages automatisk via .well-known)\n3. Godkend i Flake-vinduet med din FLAKE_MCP_API_KEY`,
       },
       curl: {
         label: "cURL test",

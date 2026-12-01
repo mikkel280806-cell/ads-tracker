@@ -1,19 +1,19 @@
-import crypto from "node:crypto";
+import { verifyMasterApiKey, verifyOAuthToken } from "@/lib/mcp/oauth";
 
 export const MCP_CORS_HEADERS: Record<string, string> = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "GET, POST, DELETE, OPTIONS",
   "Access-Control-Allow-Headers":
-    "Content-Type, Authorization, X-API-Key, Mcp-Session-Id, Last-Event-ID",
-  "Access-Control-Expose-Headers": "Mcp-Session-Id",
+    "Content-Type, Authorization, X-API-Key, Mcp-Session-Id, Last-Event-ID, MCP-Protocol-Version",
+  "Access-Control-Expose-Headers": "Mcp-Session-Id, WWW-Authenticate",
 };
 
 export type McpAuthResult =
-  | { ok: true }
+  | { ok: true; authMode: "api_key" | "oauth" }
   | { ok: false; status: number; error: string };
 
-function sha256(value: string): Buffer {
-  return crypto.createHash("sha256").update(value, "utf8").digest();
+export function buildWwwAuthenticateHeader(origin: string): string {
+  return `Bearer realm="flake-mcp", resource_metadata="${origin}/.well-known/oauth-protected-resource"`;
 }
 
 export function verifyMcpAuth(request: Request): McpAuthResult {
@@ -34,21 +34,23 @@ export function verifyMcpAuth(request: Request): McpAuthResult {
     return {
       ok: false,
       status: 401,
-      error: "Unauthorized. Provide a valid Bearer token via Authorization header.",
+      error: "Unauthorized. Provide a valid Bearer token or OAuth 2.1 access token.",
     };
   }
 
-  const expectedDigest = sha256(configuredKey);
-  const providedDigest = sha256(token);
-  if (!crypto.timingSafeEqual(expectedDigest, providedDigest)) {
-    return {
-      ok: false,
-      status: 401,
-      error: "Unauthorized. Invalid MCP API key.",
-    };
+  if (verifyMasterApiKey(token)) {
+    return { ok: true, authMode: "api_key" };
   }
 
-  return { ok: true };
+  if (verifyOAuthToken(token, "access")) {
+    return { ok: true, authMode: "oauth" };
+  }
+
+  return {
+    ok: false,
+    status: 401,
+    error: "Unauthorized. Invalid or expired Bearer token.",
+  };
 }
 
 export function withCors(response: Response): Response {

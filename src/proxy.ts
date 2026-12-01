@@ -27,7 +27,9 @@ export function proxy(request: NextRequest) {
     process.env.NEXT_PUBLIC_APP_URL &&
     process.env.NEXT_PUBLIC_MARKETING_URL &&
     !pathname.startsWith("/api/") &&
-    !pathname.startsWith("/mcp")
+    !pathname.startsWith("/mcp") &&
+    !pathname.startsWith("/.well-known/") &&
+    !pathname.startsWith("/oauth/")
   ) {
     const appHostname = getAppHostname();
     const marketingHosts = getMarketingHostnames();
