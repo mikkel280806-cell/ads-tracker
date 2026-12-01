@@ -1,4 +1,4 @@
-const DEFAULT_APP_URL = "https://ads-tracker-blue.vercel.app";
+const DEFAULT_APP_URL = "https://app.tryflake.com";
 
 /**
  * Safely normalizes an env-provided URL or bare hostname into an origin string
@@ -45,7 +45,7 @@ export function getAppHostname(): string {
   try {
     return new URL(getAppUrl()).hostname.toLowerCase();
   } catch {
-    return "ads-tracker-blue.vercel.app";
+    return "app.tryflake.com";
   }
 }
 

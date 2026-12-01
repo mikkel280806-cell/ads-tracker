@@ -1,58 +1,52 @@
-# Flake — Domæne (`app.<domain>` + Framer) & MCP Server Guide
+# Flake — Domæne (`app.tryflake.com` + Framer) & MCP Server Guide
 
-Dette dokument beskriver den rene adskillelse mellem **Flake-appen + MCP-serveren** på `app.<domain>` (hostet på Vercel) og din kommende **landing page** på `<domain>` / `www.<domain>` (bygget i Framer).
+Dette dokument beskriver adskillelsen mellem **Flake-appen + MCP-serveren** på `app.tryflake.com` (hostet på Vercel under projektet `mikkel7/flake`) og din **landing page** på `tryflake.com` / `www.tryflake.com` (bygget i Framer).
 
 ---
 
-## 1. Arkitektur når du har købt dit domæne
+## 1. Arkitektur
 
 | Hostname | Hvad kører her? | Hosting / DNS |
 | --- | --- | --- |
-| `<domain>` & `www.<domain>` | Marketing landing page | **Framer** (A-records / CNAME fra Framer) |
-| `app.<domain>` | Flake Web App + PWA (`main`) | **Vercel** (`mikkel7/ads-tracker`) |
-| `app.<domain>/mcp` | Flake MCP Server (Streamable HTTP) | **Vercel** (samme projekt, `/api/mcp` alias) |
-| `mcp.<domain>` *(valgfri)* | Dedikeret MCP-subdomæne (rewrites til `/api/mcp`) | **Vercel** (`CNAME mcp -> cname.vercel-dns.com`) |
+| `tryflake.com` & `www.tryflake.com` | Marketing landing page | **Framer** (A-records / CNAME fra Framer) |
+| `app.tryflake.com` | Flake Web App + PWA (`main`) | **Vercel** (`mikkel7/flake`) |
+| `app.tryflake.com/mcp` | Flake MCP Server (Streamable HTTP) | **Vercel** (samme projekt, `/api/mcp` alias) |
+| `mcp.tryflake.com` *(valgfri)* | Dedikeret MCP-subdomæne (rewrites til `/api/mcp`) | **Vercel** |
 
 ---
 
-## 2. Opsætning af `app.<domain>` på Vercel (2 minutter)
+## 2. GoDaddy DNS for `app.tryflake.com` (Vercel)
 
-1. Gå til **Vercel → `mikkel7/ads-tracker` → Settings → Domains**.
-2. Tilføj **`app.<domain>`** (fx `app.useflake.com`).
-3. Hos din domæne-udbyder (Cloudflare, Namecheap, Simply, Porkbun osv.), opret følgende DNS-record:
-   - **Type:** `CNAME`
-   - **Name:** `app`
-   - **Target:** værdien Vercel viser dig (typisk `cname.vercel-dns.com` eller den projektspecifikke CNAME).
-   - *(Hvis du bruger Cloudflare DNS: sæt proxy til **DNS only** (grå sky) eller Full Strict SSL).*
-4. Gå til **Vercel → Settings → Environment Variables** og sæt:
-   - `NEXT_PUBLIC_APP_URL=https://app.<domain>`
-   - `NEXT_PUBLIC_MARKETING_URL=https://<domain>`
-   - `REDIRECT_APEX_TO_APP=false` *(sæt kun til `true`, hvis du midlertidigt peger rod-domænet på Vercel før Framer er klar)*
-5. Klik **Redeploy** på seneste production deployment, så `metadataBase` og MCP discovery-URL opdateres til `https://app.<domain>`.
+`app.tryflake.com` er allerede koblet på Vercel (`mikkel7/flake`) med `NEXT_PUBLIC_APP_URL=https://app.tryflake.com` og `NEXT_PUBLIC_MARKETING_URL=https://tryflake.com`.
+
+Opret denne CNAME-record i **GoDaddy → `tryflake.com` → DNS**:
+
+| Type | Name | Value / Target |
+| --- | --- | --- |
+| `CNAME` | `app` | `3ffc4a021c738ef7.vercel-dns-017.com` |
 
 ---
 
-## 3. Opsætning af Framer Landing Page på rod-domænet (`<domain>`)
+## 3. Framer Landing Page på `tryflake.com`
 
-Når du senere bygger landing pagen i Framer:
+Når du laver landing pagen i Framer:
 
 1. Åbn dit Framer-projekt → **Site Settings → Domains → Custom Domain**.
-2. Indtast **`<domain>`** (og `www.<domain>`).
-3. Hos din domæne-udbyder tilføjer du **kun** de records Framer beder om for `@` (rod) og `www` (typisk Framers 2 `A`-records for `@` og `CNAME` for `www`).
-4. **Rør ikke `app`-CNAME'en!** Så lever `<domain>` i Framer og `app.<domain>` på Vercel helt uden konflikter.
-5. I Framer sætter du alle **"Log in" / "Open App" / "Start tracking"** knapper til at linke til `https://app.<domain>`.
+2. Indtast **`tryflake.com`** (og `www.tryflake.com`).
+3. Tilføj **kun** de DNS-records Framer viser for `@` og `www` i GoDaddy.
+4. **Rør ikke `app`-CNAME'en!** Så kører `tryflake.com` i Framer og `app.tryflake.com` på Vercel uden konflikter.
+5. Link alle **"Log in" / "Open App"** knapper i Framer til `https://app.tryflake.com`.
 
 ---
 
 ## 4. Tilslutning til Flake MCP Server
 
-- **Live Endpoint nu:** `https://ads-tracker-blue.vercel.app/mcp`
-- **Fremtidigt Endpoint:** `https://app.<domain>/mcp`
+- **Endpoint:** `https://app.tryflake.com/mcp`
 - **Autentificering:** Understøtter både **OAuth 2.1 + PKCE** (RFC 9728 / RFC 8414 / RFC 7591 — krævet af **Gemini**, **ChatGPT** & **Claude.ai**) og direkte `Authorization: Bearer <FLAKE_MCP_API_KEY>` (til **Cursor** / **Antigravity**).
 
 ### Gemini / ChatGPT / Claude.ai (Standard OAuth 2.1)
 
-1. Indsæt server-URL'en (`https://ads-tracker-blue.vercel.app/mcp` eller `https://app.<domain>/mcp`).
+1. Indsæt server-URL'en: `https://app.tryflake.com/mcp`.
 2. Klienten opdager automatisk OAuth-metadata via `/.well-known/oauth-protected-resource` og `/.well-known/oauth-authorization-server`.
 3. På Flake OAuth-skærmen indtaster du din `FLAKE_MCP_API_KEY` og klikker **Godkend & forbind**.
 
@@ -62,29 +56,10 @@ Når du senere bygger landing pagen i Framer:
 {
   "mcpServers": {
     "flake": {
-      "url": "https://app.<domain>/mcp",
+      "url": "https://app.tryflake.com/mcp",
       "headers": {
         "Authorization": "Bearer <FLAKE_MCP_API_KEY>"
       }
-    }
-  }
-}
-```
-
-### Claude Desktop (`claude_desktop_config.json`)
-
-```json
-{
-  "mcpServers": {
-    "flake": {
-      "command": "npx",
-      "args": [
-        "-y",
-        "mcp-remote",
-        "https://app.<domain>/mcp",
-        "--header",
-        "Authorization:Bearer <FLAKE_MCP_API_KEY>"
-      ]
     }
   }
 }

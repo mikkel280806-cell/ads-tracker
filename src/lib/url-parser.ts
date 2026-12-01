@@ -209,7 +209,7 @@ export function dedupeAds(ads: Ad[]): Ad[] {
 export function buildGeminiPrompt(ad: Ad): string {
   return [
     "Analyser denne e-commerce annonce som en senior performance creative strategist.",
-    "Svar KUN med valid JSON i dette nøjagtige format, så jeg kan klistre det direkte ind i min Ads Tracker:",
+    "Svar KUN med valid JSON i dette nøjagtige format, så jeg kan klistre det direkte ind i Flake:",
     "",
     "{",
     '  "ai_hook_verbal": "De første 3 sekunders talte hook eller overskrift",',

@@ -38,7 +38,7 @@ export function McpModal({ open, onClose, mcpConfigured }: McpModalProps) {
   const origin = useSyncExternalStore(
     noopSubscribe,
     () => window.location.origin,
-    () => "https://ads-tracker-blue.vercel.app"
+    () => "https://app.tryflake.com"
   );
   const [activeTab, setActiveTab] = useState<ClientTab>("cursor");
   const [copiedId, setCopiedId] = useState<string | null>(null);
