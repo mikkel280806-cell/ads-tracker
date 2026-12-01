@@ -26,6 +26,7 @@ import {
   Radar,
   Search,
   Store,
+  Terminal,
   Users,
   X,
 } from "lucide-react";
@@ -45,6 +46,7 @@ import { CollectionsView } from "./CollectionsView";
 import { ShopsTableView } from "./ShopsTableView";
 import { ShopAnalyticsView } from "./ShopAnalyticsView";
 import { SidebarPixelWave } from "./SidebarPixelWave";
+import { McpModal } from "./McpModal";
 import {
   ExploreSkeleton,
   FoldersSkeleton,
@@ -82,8 +84,7 @@ interface AdVaultAppProps {
   initialStatus: ConnectorStatus;
 }
 
-export function AdVaultApp({ initialStatus: _initialStatus }: AdVaultAppProps) {
-  void _initialStatus;
+export function AdVaultApp({ initialStatus }: AdVaultAppProps) {
   const [ads, setAds] = useState<Ad[]>(() => dedupeAds(SEED_ADS));
   const [brands, setBrands] = useState<Brand[]>(SEED_BRANDS);
   const [boards, setBoards] = useState<Board[]>([]);
@@ -99,6 +100,7 @@ export function AdVaultApp({ initialStatus: _initialStatus }: AdVaultAppProps) {
   const [selectedFolderId, setSelectedFolderId] = useState<string | null>(null);
   const [quickFolderOpen, setQuickFolderOpen] = useState(false);
   const [quickFolderName, setQuickFolderName] = useState("");
+  const [mcpModalOpen, setMcpModalOpen] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
 
   const workspaceScrollRef = useRef<HTMLElement | null>(null);
@@ -1182,7 +1184,7 @@ export function AdVaultApp({ initialStatus: _initialStatus }: AdVaultAppProps) {
   return (
     <>
     {/* COMPACT FIXED SOLID WHITE MOBILE TOP BAR (root-level fixed at top: 0 for WebKit edge sampling, Antigravity-tight height) */}
-    <header className="mobile-pwa-header fixed inset-x-0 top-0 z-40 flex items-center border-b border-[#E6E9F0] bg-white px-4 pb-2.5 text-[#0F172A] lg:hidden">
+    <header className="mobile-pwa-header fixed inset-x-0 top-0 z-40 flex items-center justify-between border-b border-[#E6E9F0] bg-white px-4 pb-2.5 text-[#0F172A] lg:hidden">
       <button
         type="button"
         data-no-glass="true"
@@ -1201,6 +1203,15 @@ export function AdVaultApp({ initialStatus: _initialStatus }: AdVaultAppProps) {
           alt="Flake"
           className="h-[22px] w-auto select-none"
         />
+      </button>
+      <button
+        type="button"
+        data-no-glass="true"
+        onClick={() => setMcpModalOpen(true)}
+        className="inline-flex items-center gap-1.5 rounded-lg border border-[#E6E9F0] bg-[#F8FAFC] px-2.5 py-1 text-[11.5px] font-semibold text-[#0F172A] transition-colors hover:bg-[#F1F5F9]"
+      >
+        <Terminal className="h-3.5 w-3.5 text-[#0F172A]" />
+        MCP
       </button>
     </header>
     <div className="flake-app-shell flex w-full overflow-hidden bg-[#F7F8FB] lg:bg-[#050811]">
@@ -1399,8 +1410,23 @@ export function AdVaultApp({ initialStatus: _initialStatus }: AdVaultAppProps) {
           </div>
         </div>
 
-        {/* Bottom Sidebar Footer: Chrome Extension + Request a Feature + Affiliate + Profile Placeholder */}
+        {/* Bottom Sidebar Footer: MCP Server + Chrome Extension + Request a Feature + Affiliate + Profile Placeholder */}
         <div className="relative z-10 mt-3 shrink-0 space-y-1 border-t border-white/[0.08] pt-3">
+          <button
+            type="button"
+            data-no-glass="true"
+            onClick={() => setMcpModalOpen(true)}
+            className="flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-2.5 text-left text-[13px] font-medium text-white/85 transition-colors hover:bg-white/[0.06] hover:text-white"
+          >
+            <span className="flex min-w-0 items-center gap-2.5">
+              <Terminal className="h-[17px] w-[17px] shrink-0 text-white/75" />
+              <span className="truncate">MCP Server</span>
+            </span>
+            <span className="my-0.5 inline-flex shrink-0 items-center justify-center rounded-full bg-white/[0.08] px-2 py-0.5 text-[10px] font-semibold leading-none tracking-[0.01em] text-white/75 ring-1 ring-white/15">
+              {initialStatus.mcp ? "Live" : "Setup"}
+            </span>
+          </button>
+
           <button
             type="button"
             data-no-glass="true"
@@ -2211,6 +2237,13 @@ export function AdVaultApp({ initialStatus: _initialStatus }: AdVaultAppProps) {
         onDeleteAd={handleDeleteAd}
         onToggleBoard={handleToggleBoard}
         onOpenBrand={openShopAnalytics}
+      />
+
+      {/* MCP SERVER MODAL */}
+      <McpModal
+        open={mcpModalOpen}
+        onClose={() => setMcpModalOpen(false)}
+        mcpConfigured={initialStatus.mcp}
       />
     </>
   );

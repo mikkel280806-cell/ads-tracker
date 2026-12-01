@@ -1,0 +1,628 @@
+import { getSupabaseServerClient } from "@/lib/supabase";
+import { SEED_ADS, SEED_BRANDS } from "@/lib/seed-data";
+import { dedupeAds, getActiveDays, isDedicatedLandingPage } from "@/lib/url-parser";
+import { buildAdRankIndex, sortAdsForExplore, type AdRankingMeta } from "@/lib/ad-ranking";
+import {
+  adMatchesAgeBucket,
+  analyzeShopOfferStrategy,
+  estimateShopRevenueSummary,
+  getAdSpendDkk,
+  summarizeAdAudience,
+  summarizeAdsAudience,
+} from "@/lib/audience-insights";
+import type { Ad, Board, Brand, MarketCode } from "@/lib/types";
+
+export const CUSTOM_MEDIA_BRAND_ID = "custom-media";
+
+export function isCustomMediaAd(ad: Ad): boolean {
+  return (
+    ad.source_type === "manual" ||
+    ad.source_type === "instagram" ||
+    ad.brand_id === "custom-upload" ||
+    ad.brand_id === CUSTOM_MEDIA_BRAND_ID ||
+    ad.brand_id.startsWith("ig-") ||
+    (Array.isArray(ad.tags) &&
+      (ad.tags.includes("custom-upload") || ad.tags.includes("custom-import")))
+  );
+}
+
+export function toBrandRow(brand: Brand) {
+  return {
+    id: brand.id,
+    name: brand.name,
+    market: brand.market || "US",
+    website_url: brand.website_url || "",
+    meta_page_id: brand.meta_page_id || null,
+    is_shopify: Boolean(brand.is_shopify),
+    active_ads_count: brand.active_ads_count ?? 0,
+    monthly_visits: brand.monthly_visits ?? 0,
+    products_count: brand.products_count ?? 0,
+    pixels: brand.pixels || [],
+    shopify_apps: brand.shopify_apps || [],
+    folder_ids: brand.folder_ids || [],
+    payload: brand,
+    last_synced_at: brand.last_synced_at || new Date().toISOString(),
+  };
+}
+
+export function toAdRow(ad: Ad) {
+  const safeBrandId = isCustomMediaAd(ad) ? CUSTOM_MEDIA_BRAND_ID : ad.brand_id;
+  return {
+    id: ad.id,
+    brand_id: safeBrandId,
+    brand_name: ad.brand_name,
+    market: ad.market || "US",
+    media_type: ad.media_type,
+    display_format: ad.display_format || null,
+    headline: ad.headline || "",
+    primary_text: ad.primary_text || "",
+    extracted_hook: ad.extracted_hook || "",
+    hook_category: ad.hook_category || null,
+    landing_page_url: ad.landing_page_url || "",
+    landing_page_path: ad.landing_page_path || "/",
+    is_active: ad.is_active ?? true,
+    started_running_at: ad.started_running_at || new Date().toISOString(),
+    duplicated_count: ad.duplicated_count ?? null,
+    board_ids: ad.board_ids || [],
+    user_notes: ad.user_notes || "",
+    payload: { ...ad, brand_id: safeBrandId },
+  };
+}
+
+export function toFolderRow(board: Board) {
+  return {
+    id: board.id,
+    name: board.name,
+    description: board.description || "",
+    accent_color: board.accent_color || "#0027eb",
+    created_at: board.created_at || new Date().toISOString(),
+  };
+}
+
+export async function ensureCustomMediaBrand() {
+  const supabase = getSupabaseServerClient();
+  if (!supabase) return;
+  await supabase.from("adtrack_brands").upsert(
+    {
+      id: CUSTOM_MEDIA_BRAND_ID,
+      name: "Custom Media",
+      market: "DK",
+      website_url: "",
+      meta_page_id: null,
+      is_shopify: false,
+      active_ads_count: 0,
+      monthly_visits: 0,
+      products_count: 0,
+      pixels: [],
+      shopify_apps: [],
+      folder_ids: [],
+      payload: {
+        id: CUSTOM_MEDIA_BRAND_ID,
+        name: "Custom Media",
+        handle: "@custom",
+        avatar_initials: "CM",
+        avatar_color: "#0F172A",
+        website_url: "",
+        category: "System",
+        market: "DK",
+        is_shopify: false,
+        is_tracked: false,
+        last_synced_at: new Date().toISOString(),
+      },
+      last_synced_at: new Date().toISOString(),
+    },
+    { onConflict: "id" }
+  );
+}
+
+export async function loadAllBrands(): Promise<Brand[]> {
+  const supabase = getSupabaseServerClient();
+  if (!supabase) {
+    return SEED_BRANDS.filter((b) => b.id !== CUSTOM_MEDIA_BRAND_ID && b.is_tracked !== false);
+  }
+
+  const { data, error } = await supabase
+    .from("adtrack_brands")
+    .select("payload")
+    .order("active_ads_count", { ascending: false });
+
+  if (error || !data) {
+    return SEED_BRANDS.filter((b) => b.id !== CUSTOM_MEDIA_BRAND_ID && b.is_tracked !== false);
+  }
+
+  return data
+    .map((r) => r.payload as Brand)
+    .filter((b) => b && b.id !== CUSTOM_MEDIA_BRAND_ID && b.is_tracked !== false);
+}
+
+export async function loadFolders(): Promise<Board[]> {
+  const supabase = getSupabaseServerClient();
+  if (!supabase) return [];
+
+  const { data, error } = await supabase
+    .from("adtrack_folders")
+    .select("id, name, description, accent_color, created_at")
+    .order("created_at", { ascending: true });
+
+  if (error || !data) return [];
+  return data as Board[];
+}
+
+export async function loadAllAds(): Promise<Ad[]> {
+  const supabase = getSupabaseServerClient();
+  if (!supabase) return SEED_ADS;
+
+  const PAGE_SIZE = 1000;
+  const MAX_PAGES = 12;
+
+  const [countRes, page0Res] = await Promise.all([
+    supabase.from("adtrack_ads").select("id", { count: "exact", head: true }),
+    supabase
+      .from("adtrack_ads")
+      .select("payload")
+      .order("started_running_at", { ascending: false })
+      .range(0, PAGE_SIZE - 1),
+  ]);
+
+  if (page0Res.error) return SEED_ADS;
+
+  const firstChunk = page0Res.data || [];
+  const totalCount = countRes.count ?? firstChunk.length;
+  if (firstChunk.length < PAGE_SIZE || totalCount <= PAGE_SIZE) {
+    return firstChunk.map((r) => r.payload as Ad);
+  }
+
+  const totalPages = Math.min(MAX_PAGES, Math.ceil(totalCount / PAGE_SIZE));
+  const restPages = Array.from({ length: totalPages - 1 }, (_, i) => i + 1);
+  const restResults = await Promise.all(
+    restPages.map((page) =>
+      supabase
+        .from("adtrack_ads")
+        .select("payload")
+        .order("started_running_at", { ascending: false })
+        .range(page * PAGE_SIZE, (page + 1) * PAGE_SIZE - 1)
+    )
+  );
+
+  const allRows: Ad[] = firstChunk.map((r) => r.payload as Ad);
+  for (const res of restResults) {
+    if (!res.error && res.data) {
+      for (const row of res.data) allRows.push(row.payload as Ad);
+    }
+  }
+  return allRows;
+}
+
+export async function loadAdsForBrand(brandId: string): Promise<Ad[]> {
+  const supabase = getSupabaseServerClient();
+  if (!supabase) {
+    return dedupeAds(SEED_ADS.filter((a) => a.brand_id === brandId));
+  }
+
+  const PAGE_SIZE = 1000;
+  const { data, error } = await supabase
+    .from("adtrack_ads")
+    .select("payload")
+    .eq("brand_id", brandId)
+    .order("started_running_at", { ascending: false })
+    .range(0, PAGE_SIZE - 1);
+
+  if (error || !data) return [];
+  return dedupeAds(data.map((r) => r.payload as Ad));
+}
+
+export async function loadAdByIdOrExternalId(idOrExternal: string): Promise<Ad | null> {
+  const needle = idOrExternal.trim();
+  if (!needle) return null;
+
+  const supabase = getSupabaseServerClient();
+  if (!supabase) {
+    return (
+      SEED_ADS.find((a) => a.id === needle || a.external_ad_id === needle) || null
+    );
+  }
+
+  const { data: exactRow } = await supabase
+    .from("adtrack_ads")
+    .select("payload")
+    .eq("id", needle)
+    .maybeSingle();
+
+  if (exactRow?.payload) return exactRow.payload as Ad;
+
+  const { data: extRows } = await supabase
+    .from("adtrack_ads")
+    .select("payload")
+    .filter("payload->>external_ad_id", "eq", needle)
+    .limit(1);
+
+  if (extRows?.[0]?.payload) return extRows[0].payload as Ad;
+  return null;
+}
+
+function normalizeDomainForMatch(urlOrName: string): string {
+  return urlOrName
+    .trim()
+    .toLowerCase()
+    .replace(/^https?:\/\//, "")
+    .replace(/^www\./, "")
+    .split("/")[0];
+}
+
+export async function resolveBrand(query: string): Promise<Brand | null> {
+  const q = query.trim();
+  if (!q) return null;
+  const brands = await loadAllBrands();
+  const qLower = q.toLowerCase();
+  const qDomain = normalizeDomainForMatch(q);
+
+  const exact = brands.find(
+    (b) =>
+      b.id.toLowerCase() === qLower ||
+      b.name.toLowerCase() === qLower ||
+      normalizeDomainForMatch(b.website_url) === qDomain
+  );
+  if (exact) return exact;
+
+  return (
+    brands.find(
+      (b) =>
+        b.name.toLowerCase().includes(qLower) ||
+        normalizeDomainForMatch(b.website_url).includes(qDomain) ||
+        b.id.toLowerCase().includes(qLower)
+    ) || null
+  );
+}
+
+export async function resolveFolder(
+  folderId?: string,
+  folderName?: string
+): Promise<Board | null> {
+  const folders = await loadFolders();
+  if (folderId) {
+    const byId = folders.find((f) => f.id === folderId.trim());
+    if (byId) return byId;
+  }
+  if (folderName) {
+    const target = folderName.trim().toLowerCase();
+    const exact = folders.find((f) => f.name.toLowerCase() === target);
+    if (exact) return exact;
+    const partial = folders.find((f) => f.name.toLowerCase().includes(target));
+    if (partial) return partial;
+  }
+  return null;
+}
+
+export interface SearchAdsFilters {
+  query?: string;
+  brand?: string;
+  market?: "ALL" | MarketCode;
+  media_type?: "all" | "video" | "image" | "carousel";
+  platform?: string;
+  country?: string;
+  gender?: "all" | "Women" | "Men" | "All";
+  age_bucket?: "all" | "18-24" | "25-34" | "35-44" | "45-54" | "55+";
+  min_reach?: number;
+  min_active_days?: number;
+  scaled_only?: boolean;
+  has_transcript?: boolean;
+  dedicated_lp_only?: boolean;
+  folder_id?: string;
+  sort_by?: "top" | "reach" | "longest" | "duplicated" | "newest";
+  limit?: number;
+  offset?: number;
+}
+
+export async function searchAndRankAds(filters: SearchAdsFilters) {
+  const [brands, rawAds] = await Promise.all([loadAllBrands(), loadAllAds()]);
+  const deduped = dedupeAds(rawAds);
+
+  let targetBrand: Brand | null = null;
+  if (filters.brand && filters.brand !== "all") {
+    targetBrand = await resolveBrand(filters.brand);
+  }
+
+  // Build brand-relative rankings across all deduped ads (or brand ads) before filtering
+  const rankIndex = buildAdRankIndex(deduped, brands);
+
+  let pool = deduped.filter((ad) => {
+    if (!filters.folder_id && isCustomMediaAd(ad)) return false;
+    return true;
+  });
+
+  if (targetBrand) {
+    pool = pool.filter((a) => a.brand_id === targetBrand!.id);
+  } else if (filters.brand && filters.brand !== "all") {
+    const bLower = filters.brand.trim().toLowerCase();
+    pool = pool.filter(
+      (a) =>
+        a.brand_id.toLowerCase() === bLower ||
+        a.brand_name.toLowerCase().includes(bLower)
+    );
+  }
+
+  if (filters.market && filters.market !== "ALL") {
+    if (filters.market === "DK") {
+      pool = pool.filter((a) => a.market === "DK");
+    } else if (filters.market === "US") {
+      pool = pool.filter((a) => a.market !== "DK");
+    } else {
+      pool = pool.filter((a) => a.market === filters.market);
+    }
+  }
+
+  if (filters.media_type && filters.media_type !== "all") {
+    if (filters.media_type === "carousel") {
+      pool = pool.filter(
+        (a) =>
+          a.media_type === "carousel" ||
+          (Array.isArray(a.carousel_cards) && a.carousel_cards.length > 1)
+      );
+    } else {
+      pool = pool.filter((a) => a.media_type === filters.media_type);
+    }
+  }
+
+  if (filters.platform && filters.platform !== "all") {
+    const pLower = filters.platform.toLowerCase();
+    pool = pool.filter((a) =>
+      (a.platforms || []).some((p) => p.toLowerCase().includes(pLower))
+    );
+  }
+
+  if (filters.country && filters.country !== "all") {
+    const cCode = filters.country.trim().toUpperCase();
+    pool = pool.filter((a) => {
+      const summary = summarizeAdAudience(a);
+      return (
+        summary.countries.some((c) => c.code === cCode) ||
+        (a.targeted_countries || []).some((c) => c.toUpperCase() === cCode)
+      );
+    });
+  }
+
+  if (filters.gender && filters.gender !== "all") {
+    pool = pool.filter((a) => {
+      const summary = summarizeAdAudience(a);
+      return summary.hasData && summary.dominantGender === filters.gender;
+    });
+  }
+
+  if (filters.age_bucket && filters.age_bucket !== "all") {
+    pool = pool.filter((a) => adMatchesAgeBucket(a, filters.age_bucket!));
+  }
+
+  if (typeof filters.min_reach === "number" && filters.min_reach > 0) {
+    pool = pool.filter((a) => (a.eu_reach || 0) >= filters.min_reach!);
+  }
+
+  if (typeof filters.min_active_days === "number" && filters.min_active_days > 0) {
+    pool = pool.filter((a) => getActiveDays(a.started_running_at) >= filters.min_active_days!);
+  }
+
+  if (filters.scaled_only) {
+    pool = pool.filter((a) => (a.duplicated_count || 1) >= 3);
+  }
+
+  if (filters.has_transcript) {
+    pool = pool.filter((a) => Boolean(a.ai_transcript && a.ai_transcript.trim().length > 0));
+  }
+
+  if (filters.dedicated_lp_only) {
+    pool = pool.filter((a) =>
+      isDedicatedLandingPage(a.landing_page_path, a.landing_page_url)
+    );
+  }
+
+  if (filters.folder_id) {
+    pool = pool.filter((a) => (a.board_ids || []).includes(filters.folder_id!));
+  }
+
+  if (filters.query && filters.query.trim()) {
+    const q = filters.query.trim().toLowerCase();
+    pool = pool.filter((a) => {
+      const hay = [
+        a.brand_name,
+        a.headline,
+        a.primary_text,
+        a.extracted_hook,
+        a.ai_hook_verbal,
+        a.ai_transcript,
+        a.landing_page_url,
+        a.user_notes,
+      ]
+        .filter(Boolean)
+        .join("\n")
+        .toLowerCase();
+      return hay.includes(q);
+    });
+  }
+
+  const sortBy = filters.sort_by || "top";
+  let sorted: Ad[];
+  if (sortBy === "reach") {
+    sorted = [...pool].sort(
+      (a, b) =>
+        (rankIndex.get(b.id)?.impressions || 0) -
+        (rankIndex.get(a.id)?.impressions || 0)
+    );
+  } else if (sortBy === "longest") {
+    sorted = [...pool].sort(
+      (a, b) =>
+        getActiveDays(b.started_running_at) - getActiveDays(a.started_running_at)
+    );
+  } else if (sortBy === "duplicated") {
+    sorted = [...pool].sort(
+      (a, b) => (b.duplicated_count || 1) - (a.duplicated_count || 1)
+    );
+  } else if (sortBy === "newest") {
+    sorted = [...pool].sort(
+      (a, b) =>
+        new Date(b.started_running_at).getTime() -
+        new Date(a.started_running_at).getTime()
+    );
+  } else {
+    sorted = sortAdsForExplore(pool, rankIndex, Boolean(targetBrand));
+  }
+
+  const offset = Math.max(0, filters.offset || 0);
+  const limit = Math.min(50, Math.max(1, filters.limit || 20));
+  const slice = sorted.slice(offset, offset + limit);
+
+  return {
+    totalMatched: sorted.length,
+    offset,
+    limit,
+    resolvedBrand: targetBrand ? { id: targetBrand.id, name: targetBrand.name } : null,
+    items: slice.map((ad) => serializeAdSummary(ad, rankIndex.get(ad.id))),
+    rankIndex,
+    brands,
+  };
+}
+
+export function serializeBrandSummary(brand: Brand) {
+  const rev = estimateShopRevenueSummary(brand);
+  return {
+    id: brand.id,
+    name: brand.name,
+    website_url: brand.website_url,
+    market: brand.market,
+    category: brand.category,
+    is_shopify: brand.is_shopify,
+    active_ads_count: brand.active_ads_count ?? 0,
+    monthly_visits: brand.monthly_visits ?? 0,
+    traffic_source: brand.traffic_source || null,
+    traffic_growth_pct: brand.traffic_growth_pct ?? null,
+    tranco_rank: brand.tranco_rank ?? null,
+    est_monthly_revenue_dkk: rev.monthlyRevenueDkk,
+    formatted_monthly_revenue: rev.formattedRevenue,
+    estimated_aov_dkk: rev.formattedAov,
+    trustpilot_score: brand.trustpilot_score ?? null,
+    trustpilot_reviews: brand.trustpilot_reviews ?? null,
+    pixels_count: brand.pixels?.length ?? 0,
+    shopify_apps_count: brand.shopify_apps?.length ?? 0,
+    discovered_funnels_count: brand.discovered_landing_pages?.length ?? 0,
+  };
+}
+
+export function serializeBrandDetail(brand: Brand, brandAds: Ad[]) {
+  const rev = estimateShopRevenueSummary(brand, brandAds);
+  const audience = summarizeAdsAudience(brandAds);
+  const offers = analyzeShopOfferStrategy(brand, brandAds);
+  const rankIndex = buildAdRankIndex(brandAds, [brand]);
+  const topAds = sortAdsForExplore(brandAds, rankIndex, true)
+    .slice(0, 5)
+    .map((ad) => serializeAdSummary(ad, rankIndex.get(ad.id)));
+
+  const mediaMix = {
+    total_unique_ads: brandAds.length,
+    video: brandAds.filter((a) => a.media_type === "video").length,
+    image: brandAds.filter((a) => a.media_type === "image").length,
+    carousel: brandAds.filter((a) => a.media_type === "carousel").length,
+    transcribed_videos: brandAds.filter((a) => Boolean(a.ai_transcript?.trim())).length,
+  };
+
+  return {
+    id: brand.id,
+    name: brand.name,
+    handle: brand.handle,
+    website_url: brand.website_url,
+    market: brand.market,
+    language: brand.language,
+    category: brand.category,
+    description: brand.description,
+    is_shopify: brand.is_shopify,
+    shopify_theme: brand.shopify_theme,
+    meta_page_id: brand.meta_page_id,
+    meta_ad_library_url: brand.meta_ad_library_url,
+    active_ads_count: brand.active_ads_count ?? brandAds.length,
+    monthly_visits: brand.monthly_visits ?? 0,
+    traffic_source: brand.traffic_source,
+    traffic_growth_pct: brand.traffic_growth_pct,
+    tranco_rank: brand.tranco_rank,
+    revenue_estimate: {
+      monthly_revenue_dkk: rev.monthlyRevenueDkk,
+      formatted_revenue: rev.formattedRevenue,
+      formatted_aov: rev.formattedAov,
+      cvr_pct: rev.cvrPct,
+      has_bundles: rev.hasBundles,
+      aov_source: rev.aovSource,
+      aov_note: rev.aovNote,
+    },
+    trustpilot: brand.trustpilot_score
+      ? { score: brand.trustpilot_score, reviews: brand.trustpilot_reviews ?? null }
+      : null,
+    pixels: brand.pixels || [],
+    shopify_apps: brand.shopify_apps || [],
+    top_products: (brand.top_products || []).slice(0, 8),
+    latest_products: (brand.latest_products || []).slice(0, 6),
+    discovered_landing_pages: (brand.discovered_landing_pages || []).slice(0, 15),
+    media_mix: mediaMix,
+    audience_summary: audience.hasData
+      ? {
+          headline: audience.headline,
+          total_eu_reach: audience.totalReach,
+          dominant_gender: audience.dominantGender,
+          female_pct: audience.femalePct,
+          male_pct: audience.malePct,
+          core_age_span: audience.coreAgeSpan,
+          top_countries: audience.countries.slice(0, 6),
+        }
+      : null,
+    offer_strategy: {
+      primary_stack: offers.primaryStack,
+      levers: offers.levers.map((l) => ({
+        id: l.id,
+        label: l.label,
+        detail: l.detail,
+        ad_count: l.adCount,
+        ad_pct: l.adPct,
+        store_signal: l.storeSignal,
+      })),
+      tested_claims: offers.testedClaims.slice(0, 8).map((c) => ({
+        tag: c.tag,
+        text: c.text,
+        ad_id: c.ad.id,
+      })),
+    },
+    top_5_ads: topAds,
+    last_synced_at: brand.last_synced_at,
+  };
+}
+
+export function serializeAdSummary(ad: Ad, rank?: AdRankingMeta) {
+  const activeDays = getActiveDays(ad.started_running_at);
+  const spend = getAdSpendDkk(ad, activeDays);
+  const hook = (ad.ai_hook_verbal || ad.extracted_hook || "").trim();
+
+  return {
+    id: ad.id,
+    external_ad_id: ad.external_ad_id || null,
+    brand_id: ad.brand_id,
+    brand_name: ad.brand_name,
+    market: ad.market,
+    media_type: ad.media_type,
+    display_format: ad.display_format || null,
+    active_days: activeDays,
+    started_running_at: ad.started_running_at,
+    duplicated_count: ad.duplicated_count || 1,
+    brand_rank: rank?.brandRank ?? null,
+    winner_score: rank?.winnerScore ?? null,
+    tier: rank?.tier ?? null,
+    eu_reach: ad.eu_reach ?? null,
+    impressions: rank?.impressions ?? null,
+    est_spend_dkk: spend?.totalDkk ?? null,
+    est_daily_spend_dkk: spend?.dailyDkk ?? null,
+    headline: ad.headline || "",
+    hook_0_3s: hook || null,
+    primary_text_preview: (ad.primary_text || "").slice(0, 240),
+    has_transcript: Boolean(ad.ai_transcript && ad.ai_transcript.trim().length > 0),
+    cta_text: ad.cta_text || "",
+    landing_page_url: ad.landing_page_url || "",
+    has_dedicated_lp: isDedicatedLandingPage(ad.landing_page_path, ad.landing_page_url),
+    platforms: ad.platforms || [],
+    media_url: ad.media_url,
+    thumbnail_url: ad.thumbnail_url,
+    board_ids: ad.board_ids || [],
+  };
+}

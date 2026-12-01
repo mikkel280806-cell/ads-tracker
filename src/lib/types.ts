@@ -215,5 +215,6 @@ export interface ConnectorStatus {
   firecrawl: boolean;
   transcription: boolean;
   passcodeLock: boolean;
+  mcp: boolean;
   mode: "live" | "demo";
 }

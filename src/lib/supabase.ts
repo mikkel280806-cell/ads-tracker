@@ -44,6 +44,7 @@ export function getConnectorStatus(): ConnectorStatus {
     firecrawl: Boolean(process.env.FIRECRAWL_API_KEY),
     transcription: Boolean(process.env.GROQ_API_KEY || process.env.DEEPGRAM_API_KEY),
     passcodeLock: Boolean(process.env.APP_PASSWORD),
+    mcp: Boolean(process.env.FLAKE_MCP_API_KEY?.trim()),
     mode: supabase ? "live" : "demo",
   };
 }
