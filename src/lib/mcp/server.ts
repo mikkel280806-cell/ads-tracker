@@ -22,6 +22,7 @@ import { importAdsFromUrls } from "@/lib/ad-importer";
 import { dedupeAds, getActiveDays, isDedicatedLandingPage } from "@/lib/url-parser";
 import {
   ensureCustomMediaBrand,
+  getCachedAllAds,
   invalidateMcpCache,
   isCustomMediaAd,
   loadAdByIdOrExternalId,
@@ -801,7 +802,7 @@ export function createFlakeMcpServer(baseOrigin: string): McpServer {
       }
 
       if (tab === "ads") {
-        const [result, folders, allAds] = await Promise.all([
+        const [result, folders] = await Promise.all([
           searchAndRankAds({
             market: args.market || "ALL",
             sort_by: "top",
@@ -809,8 +810,8 @@ export function createFlakeMcpServer(baseOrigin: string): McpServer {
             baseOrigin,
           }),
           loadFolders(),
-          loadAllAds(),
         ]);
+        const cachedAds = getCachedAllAds() || [];
         return appViewResult(
           formatAdsListMarkdown({
             title: "Flake Workspace — Top Ads",
@@ -829,7 +830,7 @@ export function createFlakeMcpServer(baseOrigin: string): McpServer {
             resolved_brand: result.resolvedBrand,
             filters: { market: args.market || "ALL", sort_by: "top" },
             ads: result.items,
-            folders: enrichFolders(folders, allAds, baseOrigin),
+            folders: enrichFolders(folders, cachedAds, baseOrigin),
           }
         );
       }
@@ -1060,10 +1061,9 @@ export function createFlakeMcpServer(baseOrigin: string): McpServer {
         );
       }
 
-      const [brandAds, folders, allAds] = await Promise.all([
+      const [brandAds, folders] = await Promise.all([
         loadAdsForBrand(brand.id),
         loadFolders(),
-        loadAllAds(),
       ]);
       const detail = serializeBrandDetail(brand, brandAds, baseOrigin);
 
@@ -1071,7 +1071,7 @@ export function createFlakeMcpServer(baseOrigin: string): McpServer {
         view: "shop_detail",
         app_url: baseOrigin,
         shop: detail,
-        folders: enrichFolders(folders, allAds, baseOrigin),
+        folders: enrichFolders(folders, getCachedAllAds() || brandAds, baseOrigin),
       });
     }
   );
@@ -1120,11 +1120,11 @@ export function createFlakeMcpServer(baseOrigin: string): McpServer {
       _meta: { ui: { resourceUri: FLAKE_UI_RESOURCE_URI } },
     },
     async (args) => {
-      const [result, folders, allAds] = await Promise.all([
+      const [result, folders] = await Promise.all([
         searchAndRankAds({ ...args, baseOrigin }),
         loadFolders(),
-        loadAllAds(),
       ]);
+      const cachedAds = getCachedAllAds() || [];
 
       const activeFilters = [
         args.query ? `query="${args.query}"` : null,
@@ -1171,7 +1171,7 @@ export function createFlakeMcpServer(baseOrigin: string): McpServer {
             folder_id: args.folder_id,
           },
           ads: result.items,
-          folders: enrichFolders(folders, allAds, baseOrigin),
+          folders: enrichFolders(folders, cachedAds, baseOrigin),
         }
       );
     }
@@ -1210,7 +1210,7 @@ export function createFlakeMcpServer(baseOrigin: string): McpServer {
     },
     async (args) => {
       const limit = Math.min(50, Math.max(1, args.limit || 15));
-      const [result, folders, allAds] = await Promise.all([
+      const [result, folders] = await Promise.all([
         searchAndRankAds({
           brand: args.brand,
           market: args.market || "ALL",
@@ -1223,8 +1223,8 @@ export function createFlakeMcpServer(baseOrigin: string): McpServer {
           baseOrigin,
         }),
         loadFolders(),
-        loadAllAds(),
       ]);
+      const cachedAds = getCachedAllAds() || [];
 
       const activeFilters = [
         args.market && args.market !== "ALL" ? `market=${args.market}` : null,
@@ -1264,7 +1264,7 @@ export function createFlakeMcpServer(baseOrigin: string): McpServer {
             sort_by: "top",
           },
           ads: result.items,
-          folders: enrichFolders(folders, allAds, baseOrigin),
+          folders: enrichFolders(folders, cachedAds, baseOrigin),
         }
       );
     }
@@ -1297,11 +1297,10 @@ export function createFlakeMcpServer(baseOrigin: string): McpServer {
         return errorViewResult(`Annonce ikke fundet for ID "${ad_id}".`, "get_ad_details");
       }
 
-      const [brand, brandAds, folders, allAds] = await Promise.all([
+      const [brand, brandAds, folders] = await Promise.all([
         resolveBrand(ad.brand_id),
         loadAdsForBrand(ad.brand_id),
         loadFolders(),
-        loadAllAds(),
       ]);
 
       const rankIndex = buildAdRankIndex(
@@ -1390,7 +1389,7 @@ export function createFlakeMcpServer(baseOrigin: string): McpServer {
           id,
           name: folderMap.get(id) || id,
         })),
-        all_folders: enrichFolders(folders, allAds, baseOrigin),
+        all_folders: enrichFolders(folders, getCachedAllAds() || brandAds, baseOrigin),
       };
 
       return appViewResult(formatAdDetailMarkdown(adDetail), {

@@ -26,12 +26,36 @@ const mcpCache: {
   brands?: TtlEntry<Brand[]>;
   ads?: TtlEntry<Ad[]>;
   folders?: TtlEntry<Board[]>;
-} = {};
+  brandAds: Map<string, TtlEntry<Ad[]>>;
+} = {
+  brandAds: new Map(),
+};
+
+const inFlight: {
+  brands?: Promise<Brand[]>;
+  ads?: Promise<Ad[]>;
+  folders?: Promise<Board[]>;
+  brandAds: Map<string, Promise<Ad[]>>;
+} = {
+  brandAds: new Map(),
+};
 
 export function invalidateMcpCache() {
   mcpCache.brands = undefined;
   mcpCache.ads = undefined;
   mcpCache.folders = undefined;
+  mcpCache.brandAds.clear();
+  inFlight.brands = undefined;
+  inFlight.ads = undefined;
+  inFlight.folders = undefined;
+  inFlight.brandAds.clear();
+}
+
+export function getCachedAllAds(): Ad[] | null {
+  if (mcpCache.ads && mcpCache.ads.expiresAt > Date.now()) {
+    return mcpCache.ads.value;
+  }
+  return null;
 }
 
 export function isCustomMediaAd(ad: Ad): boolean {
@@ -135,113 +159,182 @@ export async function ensureCustomMediaBrand() {
   );
 }
 
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 export async function loadAllBrands(): Promise<Brand[]> {
   if (mcpCache.brands && mcpCache.brands.expiresAt > Date.now()) {
     return mcpCache.brands.value;
   }
+  if (inFlight.brands) {
+    return inFlight.brands;
+  }
 
-  const supabase = getSupabaseServerClient();
-  let result: Brand[];
-  if (!supabase) {
-    result = SEED_BRANDS.filter(
-      (b) => b.id !== CUSTOM_MEDIA_BRAND_ID && b.is_tracked !== false
-    );
-  } else {
-    const { data, error } = await supabase
+  const promise = (async () => {
+    const supabase = getSupabaseServerClient();
+    if (!supabase) {
+      const seed = SEED_BRANDS.filter(
+        (b) => b.id !== CUSTOM_MEDIA_BRAND_ID && b.is_tracked !== false
+      );
+      mcpCache.brands = { value: seed, expiresAt: Date.now() + CACHE_TTL_MS };
+      return seed;
+    }
+
+    let res = await supabase
       .from("adtrack_brands")
       .select("payload")
       .order("active_ads_count", { ascending: false });
 
-    if (error || !data) {
-      result = SEED_BRANDS.filter(
+    if (res.error || !res.data) {
+      await sleep(200);
+      res = await supabase
+        .from("adtrack_brands")
+        .select("payload")
+        .order("active_ads_count", { ascending: false });
+    }
+
+    if (res.error || !res.data) {
+      // Return fallback without caching an error response
+      return SEED_BRANDS.filter(
         (b) => b.id !== CUSTOM_MEDIA_BRAND_ID && b.is_tracked !== false
       );
-    } else {
-      result = data
-        .map((r) => r.payload as Brand)
-        .filter((b) => b && b.id !== CUSTOM_MEDIA_BRAND_ID && b.is_tracked !== false);
     }
-  }
 
-  mcpCache.brands = { value: result, expiresAt: Date.now() + CACHE_TTL_MS };
-  return result;
+    const result = res.data
+      .map((r) => r.payload as Brand)
+      .filter((b) => b && b.id !== CUSTOM_MEDIA_BRAND_ID && b.is_tracked !== false);
+
+    mcpCache.brands = { value: result, expiresAt: Date.now() + CACHE_TTL_MS };
+    return result;
+  })().finally(() => {
+    if (inFlight.brands === promise) inFlight.brands = undefined;
+  });
+
+  inFlight.brands = promise;
+  return promise;
 }
 
 export async function loadFolders(): Promise<Board[]> {
   if (mcpCache.folders && mcpCache.folders.expiresAt > Date.now()) {
     return mcpCache.folders.value;
   }
+  if (inFlight.folders) {
+    return inFlight.folders;
+  }
 
-  const supabase = getSupabaseServerClient();
-  let result: Board[] = [];
-  if (supabase) {
+  const promise = (async () => {
+    const supabase = getSupabaseServerClient();
+    if (!supabase) {
+      mcpCache.folders = { value: [], expiresAt: Date.now() + CACHE_TTL_MS };
+      return [];
+    }
+
     const { data, error } = await supabase
       .from("adtrack_folders")
       .select("id, name, description, accent_color, created_at")
       .order("created_at", { ascending: true });
-    if (!error && data) {
-      result = data as Board[];
-    }
-  }
 
-  mcpCache.folders = { value: result, expiresAt: Date.now() + CACHE_TTL_MS };
-  return result;
+    if (error || !data) {
+      // Do not cache transient folder query errors
+      return [];
+    }
+
+    const result = data as Board[];
+    mcpCache.folders = { value: result, expiresAt: Date.now() + CACHE_TTL_MS };
+    return result;
+  })().finally(() => {
+    if (inFlight.folders === promise) inFlight.folders = undefined;
+  });
+
+  inFlight.folders = promise;
+  return promise;
 }
 
 export async function loadAllAds(): Promise<Ad[]> {
   if (mcpCache.ads && mcpCache.ads.expiresAt > Date.now()) {
     return mcpCache.ads.value;
   }
-
-  const supabase = getSupabaseServerClient();
-  if (!supabase) {
-    mcpCache.ads = { value: SEED_ADS, expiresAt: Date.now() + CACHE_TTL_MS };
-    return SEED_ADS;
+  if (inFlight.ads) {
+    return inFlight.ads;
   }
 
-  const PAGE_SIZE = 1000;
-  const MAX_PAGES = 12;
+  const promise = (async () => {
+    const supabase = getSupabaseServerClient();
+    if (!supabase) {
+      mcpCache.ads = { value: SEED_ADS, expiresAt: Date.now() + CACHE_TTL_MS };
+      return SEED_ADS;
+    }
 
-  const [countRes, page0Res] = await Promise.all([
-    supabase.from("adtrack_ads").select("id", { count: "exact", head: true }),
-    supabase
-      .from("adtrack_ads")
-      .select("payload")
-      .order("started_running_at", { ascending: false })
-      .range(0, PAGE_SIZE - 1),
-  ]);
+    const PAGE_SIZE = 1000;
+    const MAX_PAGES = 12;
+    const BATCH_CONCURRENCY = 3;
 
-  if (page0Res.error) return SEED_ADS;
+    const fetchPageWithRetry = async (page: number) => {
+      const from = page * PAGE_SIZE;
+      const to = (page + 1) * PAGE_SIZE - 1;
+      let res = await supabase
+        .from("adtrack_ads")
+        .select("payload")
+        .order("started_running_at", { ascending: false })
+        .range(from, to);
 
-  const firstChunk = page0Res.data || [];
-  const totalCount = countRes.count ?? firstChunk.length;
-  let allRows: Ad[];
-
-  if (firstChunk.length < PAGE_SIZE || totalCount <= PAGE_SIZE) {
-    allRows = firstChunk.map((r) => r.payload as Ad);
-  } else {
-    const totalPages = Math.min(MAX_PAGES, Math.ceil(totalCount / PAGE_SIZE));
-    const restPages = Array.from({ length: totalPages - 1 }, (_, i) => i + 1);
-    const restResults = await Promise.all(
-      restPages.map((page) =>
-        supabase
+      if (res.error) {
+        await sleep(250);
+        res = await supabase
           .from("adtrack_ads")
           .select("payload")
           .order("started_running_at", { ascending: false })
-          .range(page * PAGE_SIZE, (page + 1) * PAGE_SIZE - 1)
-      )
-    );
+          .range(from, to);
+      }
+      return res;
+    };
 
-    allRows = firstChunk.map((r) => r.payload as Ad);
-    for (const res of restResults) {
-      if (!res.error && res.data) {
-        for (const row of res.data) allRows.push(row.payload as Ad);
+    const [countRes, page0Res] = await Promise.all([
+      supabase.from("adtrack_ads").select("id", { count: "exact", head: true }),
+      fetchPageWithRetry(0),
+    ]);
+
+    if (page0Res.error) {
+      // Never cache fallback when Supabase errored
+      return SEED_ADS;
+    }
+
+    const firstChunk = page0Res.data || [];
+    const totalCount = countRes.count ?? firstChunk.length;
+    const allRows: Ad[] = firstChunk.map((r) => r.payload as Ad);
+    let hadError = Boolean(countRes.error);
+
+    if (firstChunk.length >= PAGE_SIZE && totalCount > PAGE_SIZE) {
+      const totalPages = Math.min(MAX_PAGES, Math.ceil(totalCount / PAGE_SIZE));
+      const restPages = Array.from({ length: totalPages - 1 }, (_, i) => i + 1);
+
+      for (let i = 0; i < restPages.length; i += BATCH_CONCURRENCY) {
+        const batch = restPages.slice(i, i + BATCH_CONCURRENCY);
+        const batchResults = await Promise.all(batch.map((p) => fetchPageWithRetry(p)));
+        for (const res of batchResults) {
+          if (res.error || !res.data) {
+            hadError = true;
+          } else {
+            for (const row of res.data) {
+              allRows.push(row.payload as Ad);
+            }
+          }
+        }
       }
     }
-  }
 
-  mcpCache.ads = { value: allRows, expiresAt: Date.now() + CACHE_TTL_MS };
-  return allRows;
+    // Only cache when every page succeeded cleanly (never cache a partial snapshot)
+    if (!hadError) {
+      mcpCache.ads = { value: allRows, expiresAt: Date.now() + CACHE_TTL_MS };
+    }
+    return allRows;
+  })().finally(() => {
+    if (inFlight.ads === promise) inFlight.ads = undefined;
+  });
+
+  inFlight.ads = promise;
+  return promise;
 }
 
 export async function loadAdsForBrand(brandId: string): Promise<Ad[]> {
@@ -249,21 +342,82 @@ export async function loadAdsForBrand(brandId: string): Promise<Ad[]> {
     return dedupeAds(mcpCache.ads.value.filter((a) => a.brand_id === brandId));
   }
 
-  const supabase = getSupabaseServerClient();
-  if (!supabase) {
-    return dedupeAds(SEED_ADS.filter((a) => a.brand_id === brandId));
+  const cachedBrand = mcpCache.brandAds.get(brandId);
+  if (cachedBrand && cachedBrand.expiresAt > Date.now()) {
+    return cachedBrand.value;
   }
 
-  const PAGE_SIZE = 1000;
-  const { data, error } = await supabase
-    .from("adtrack_ads")
-    .select("payload")
-    .eq("brand_id", brandId)
-    .order("started_running_at", { ascending: false })
-    .range(0, PAGE_SIZE - 1);
+  const existingFlight = inFlight.brandAds.get(brandId);
+  if (existingFlight) {
+    return existingFlight;
+  }
 
-  if (error || !data) return [];
-  return dedupeAds(data.map((r) => r.payload as Ad));
+  const promise = (async () => {
+    const supabase = getSupabaseServerClient();
+    if (!supabase) {
+      const seed = dedupeAds(SEED_ADS.filter((a) => a.brand_id === brandId));
+      mcpCache.brandAds.set(brandId, {
+        value: seed,
+        expiresAt: Date.now() + CACHE_TTL_MS,
+      });
+      return seed;
+    }
+
+    const PAGE_SIZE = 1000;
+    const MAX_BRAND_PAGES = 10;
+    const rows: Ad[] = [];
+    let hadError = false;
+
+    for (let page = 0; page < MAX_BRAND_PAGES; page++) {
+      const from = page * PAGE_SIZE;
+      const to = (page + 1) * PAGE_SIZE - 1;
+      let res = await supabase
+        .from("adtrack_ads")
+        .select("payload")
+        .eq("brand_id", brandId)
+        .order("started_running_at", { ascending: false })
+        .range(from, to);
+
+      if (res.error) {
+        await sleep(250);
+        res = await supabase
+          .from("adtrack_ads")
+          .select("payload")
+          .eq("brand_id", brandId)
+          .order("started_running_at", { ascending: false })
+          .range(from, to);
+      }
+
+      if (res.error || !res.data) {
+        hadError = true;
+        break;
+      }
+
+      for (const r of res.data) {
+        rows.push(r.payload as Ad);
+      }
+
+      if (res.data.length < PAGE_SIZE) {
+        break;
+      }
+    }
+
+    const deduped = dedupeAds(rows);
+    if (!hadError) {
+      mcpCache.brandAds.set(brandId, {
+        value: deduped,
+        expiresAt: Date.now() + CACHE_TTL_MS,
+      });
+    }
+    return deduped;
+  })().finally(() => {
+    if (inFlight.brandAds.get(brandId) === promise) {
+      inFlight.brandAds.delete(brandId);
+    }
+  });
+
+  inFlight.brandAds.set(brandId, promise);
+  return promise;
 }
 
 export async function loadAdByIdOrExternalId(idOrExternal: string): Promise<Ad | null> {
@@ -493,15 +647,25 @@ export interface SearchAdsFilters {
 }
 
 export async function searchAndRankAds(filters: SearchAdsFilters) {
-  const [brands, rawAds] = await Promise.all([loadAllBrands(), loadAllAds()]);
-  const deduped = dedupeAds(rawAds);
+  const brands = await loadAllBrands();
 
   let targetBrand: Brand | null = null;
   if (filters.brand && filters.brand !== "all") {
     targetBrand = await resolveBrand(filters.brand);
   }
 
-  const rankIndex = buildAdRankIndex(deduped, brands);
+  let deduped: Ad[];
+  let rankIndex: Map<string, AdRankingMeta>;
+
+  if (targetBrand && !filters.folder_id) {
+    // Fast brand-scoped query: avoids scanning all ~5k+ ads across all brands on cold start
+    deduped = await loadAdsForBrand(targetBrand.id);
+    rankIndex = buildAdRankIndex(deduped, [targetBrand]);
+  } else {
+    const rawAds = await loadAllAds();
+    deduped = dedupeAds(rawAds);
+    rankIndex = buildAdRankIndex(deduped, brands);
+  }
 
   let pool = deduped.filter((ad) => {
     if (!filters.folder_id && isCustomMediaAd(ad)) return false;
