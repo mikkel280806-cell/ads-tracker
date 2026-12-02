@@ -1,5 +1,9 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { getAppHostname, getMarketingHostnames } from "@/lib/site-config";
+import {
+  shouldBypassSupabaseProxy,
+  updateSupabaseSession,
+} from "@/lib/supabase/proxy";
 
 function extractRequestHostname(request: NextRequest): string {
   const raw =
@@ -10,7 +14,7 @@ function extractRequestHostname(request: NextRequest): string {
   return raw.split(",")[0].trim().split(":")[0].toLowerCase();
 }
 
-export function proxy(request: NextRequest) {
+export async function proxy(request: NextRequest) {
   const { pathname, search } = request.nextUrl;
   const hostname = extractRequestHostname(request);
 
@@ -45,7 +49,13 @@ export function proxy(request: NextRequest) {
     }
   }
 
-  return NextResponse.next();
+  // 3. Never intercept machine, MCP, OAuth, API, or metadata routes
+  if (shouldBypassSupabaseProxy(pathname)) {
+    return NextResponse.next();
+  }
+
+  // 4. Refresh Supabase Auth session cookies (and optionally enforce login when NEXT_PUBLIC_REQUIRE_AUTH=true)
+  return updateSupabaseSession(request);
 }
 
 export const config = {

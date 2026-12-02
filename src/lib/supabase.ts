@@ -45,6 +45,10 @@ export function getConnectorStatus(): ConnectorStatus {
     transcription: Boolean(process.env.GROQ_API_KEY || process.env.DEEPGRAM_API_KEY),
     passcodeLock: Boolean(process.env.APP_PASSWORD),
     mcp: Boolean(process.env.FLAKE_MCP_API_KEY?.trim()),
+    geminiAi: Boolean(
+      process.env.GEMINI_API_KEY?.trim() ||
+        process.env.GOOGLE_GENERATIVE_AI_API_KEY?.trim()
+    ),
     mode: supabase ? "live" : "demo",
   };
 }

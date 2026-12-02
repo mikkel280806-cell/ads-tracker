@@ -7,6 +7,7 @@ import {
 import { z } from "zod";
 import { getConnectorStatus, getSupabaseServerClient } from "@/lib/supabase";
 import { analyzeAdLocally } from "@/lib/ad-analyzer";
+import { enrichAndPersistAd } from "@/lib/ai-enrichment";
 import { buildAdRankIndex } from "@/lib/ad-ranking";
 import {
   analyzeShopOfferStrategy,
@@ -1023,7 +1024,11 @@ export function createFlakeMcpServer(baseOrigin: string): McpServer {
         query: z
           .string()
           .optional()
-          .describe("Indexed full-text search across brand, copy, headline, hook, transcript, LP"),
+          .describe("Indexed full-text or semantic search across brand, copy, headline, hook, transcript, AI analysis, LP"),
+        semantic: z
+          .boolean()
+          .optional()
+          .describe("Set true for hybrid pgvector semantic + full-text search (best for natural-language creative queries)"),
         brand: z.string().optional().describe("Brand ID, name (e.g. 'Bloon Paris'), or domain"),
         market: z.enum(["ALL", "DK", "US", "EU", "GLOBAL"]).optional(),
         media_type: z.enum(["all", "video", "image", "carousel"]).optional(),
@@ -1064,6 +1069,9 @@ export function createFlakeMcpServer(baseOrigin: string): McpServer {
 
       const activeFilters = [
         args.query ? `query="${args.query}"` : null,
+        args.semantic
+          ? `semantic=true (${"searchMode" in result && result.searchMode ? result.searchMode : "fts_fallback"})`
+          : null,
         args.market && args.market !== "ALL" ? `market=${args.market}` : null,
         args.media_type && args.media_type !== "all" ? `media=${args.media_type}` : null,
         args.scaled_only ? "scaled_only=true" : null,
@@ -2329,6 +2337,101 @@ export function createFlakeMcpServer(baseOrigin: string): McpServer {
         saved_to_supabase: savedToSupabase,
         folder: folder ? { id: folder.id, name: folder.name } : null,
       });
+    }
+  );
+
+  // =========================================================================
+  // 19. ai_analyze_ad
+  // =========================================================================
+  server.registerTool(
+    "ai_analyze_ad",
+    {
+      title: "AI Creative Analysis (6-Axis Psychological Profile)",
+      description:
+        "Runs Foreplay-style multimodal Gemini AI creative analysis on a single ad by ad_id or Meta external_ad_id: returns 6 psychological trigger scores (Curiosity, Empowerment, Achievement, Fear, Urgency, Nurturance 0-100), content style, creative target, persona (age & gender), hook type, visual hook, semantic summary, and 3 actionable takeaways. Cached in Supabase after first run; pass force=true to re-analyze.",
+      inputSchema: {
+        ad_id: z
+          .string()
+          .min(1)
+          .describe("Internal ad ID or Meta Ad Library external_ad_id"),
+        force: z
+          .boolean()
+          .optional()
+          .describe("Re-run Gemini analysis even if a cached analysis already exists"),
+      },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: true,
+      },
+    },
+    async ({ ad_id, force }) => {
+      const ad = await loadAdByIdOrExternalId(ad_id);
+      if (!ad) {
+        return {
+          content: [
+            {
+              type: "text" as const,
+              text: `Error (ai_analyze_ad): Annonce ikke fundet for ID "${ad_id}".`,
+            },
+          ],
+          isError: true,
+        };
+      }
+
+      const result = await enrichAndPersistAd(ad, { force: Boolean(force) });
+
+      if (!result.ok || !result.analysis) {
+        const msg =
+          result.message ||
+          "Tilføj GEMINI_API_KEY i miljøvariablerne for at køre live AI-analyse.";
+        return {
+          content: [
+            {
+              type: "text" as const,
+              text: `AI Creative Analysis unavailable for ${ad.brand_name} (\`${ad.id}\`): ${msg}`,
+            },
+          ],
+          structuredContent: {
+            ok: false,
+            configured: result.configured,
+            ad_id: ad.id,
+            brand_name: ad.brand_name,
+            message: msg,
+          },
+        };
+      }
+
+      if (!result.cached) {
+        invalidateMcpCache();
+      }
+
+      const a = result.analysis;
+      const md = [
+        `## AI Creative Analysis — ${ad.brand_name} (\`${ad.id}\`)`,
+        `- **Model:** ${a.model}${result.cached ? " (cached)" : " (live)"} · **Style:** ${a.content_style} · **Hook Type:** ${a.hook_type}`,
+        `- **6-Axis Scores (0–100):** Curiosity **${a.scores.curiosity}** · Empowerment **${a.scores.empowerment}** · Achievement **${a.scores.achievement}** · Fear **${a.scores.fear}** · Urgency **${a.scores.urgency}** · Nurturance **${a.scores.nurturance}**`,
+        `- **Creative Target:** ${a.creative_target}`,
+        `- **Persona:** ${a.persona.gender}, Age ${a.persona.age_range} — ${a.persona.summary}`,
+        `- **Visual Hook:** ${a.visual_hook}`,
+        `- **Semantic Summary:** ${a.semantic_summary}`,
+        `### Key Takeaways\n${a.key_takeaways.map((t, i) => `${i + 1}. ${t}`).join("\n")}`,
+      ].join("\n\n");
+
+      return {
+        content: [{ type: "text" as const, text: md }],
+        structuredContent: {
+          ok: true,
+          configured: result.configured,
+          cached: result.cached,
+          ad_id: ad.id,
+          brand_name: ad.brand_name,
+          model: a.model,
+          analysis: a,
+          ad: serializeAdSummary({ ...ad, ai_analysis: a }, undefined, baseOrigin),
+        },
+      };
     }
   );
 

@@ -12,7 +12,8 @@ import {
   summarizeAdsAudience,
 } from "@/lib/audience-insights";
 import { toMcpSafeBrandLogoUrl, toMcpSafeImageUrl } from "@/lib/mcp/media";
-import type { Ad, Board, Brand, MarketCode } from "@/lib/types";
+import { hybridAiSearchAds } from "@/lib/ai-enrichment";
+import type { Ad, AdAiAnalysis, Board, Brand, MarketCode } from "@/lib/types";
 
 export const CUSTOM_MEDIA_BRAND_ID = "custom-media";
 
@@ -1076,22 +1077,35 @@ export async function loadAdByIdOrExternalId(idOrExternal: string): Promise<Ad |
 
   const { data: exactRow } = await supabase
     .from("adtrack_ads")
-    .select("payload")
+    .select("payload, ai_analysis, ai_analyzed_at")
     .eq("id", needle)
     .maybeSingle();
 
-  if (exactRow?.payload) return exactRow.payload as Ad;
+  if (exactRow?.payload) {
+    const ad = exactRow.payload as Ad;
+    if (!ad.ai_analysis && exactRow.ai_analysis) {
+      ad.ai_analysis = exactRow.ai_analysis as AdAiAnalysis;
+      ad.ai_analyzed_at = ad.ai_analyzed_at || (exactRow.ai_analyzed_at as string | undefined);
+    }
+    return ad;
+  }
 
   // Uses partial B-tree index idx_adtrack_ads_external_ad_id (~0.04ms)
   const { data: indexedExtRow, error: extColErr } = await supabase
     .from("adtrack_ads")
-    .select("payload")
+    .select("payload, ai_analysis, ai_analyzed_at")
     .eq("external_ad_id", needle)
     .limit(1)
     .maybeSingle();
 
   if (!extColErr) {
-    return (indexedExtRow?.payload as Ad) || null;
+    if (!indexedExtRow?.payload) return null;
+    const ad = indexedExtRow.payload as Ad;
+    if (!ad.ai_analysis && indexedExtRow.ai_analysis) {
+      ad.ai_analysis = indexedExtRow.ai_analysis as AdAiAnalysis;
+      ad.ai_analyzed_at = ad.ai_analyzed_at || (indexedExtRow.ai_analyzed_at as string | undefined);
+    }
+    return ad;
   }
 
   // Fallback for older databases without the indexed external_ad_id column
@@ -1278,6 +1292,7 @@ export async function resolveFolder(
 
 export interface SearchAdsFilters {
   query?: string;
+  semantic?: boolean;
   brand?: string;
   market?: "ALL" | MarketCode;
   media_type?: "all" | "video" | "image" | "carousel";
@@ -1299,7 +1314,8 @@ export interface SearchAdsFilters {
 
 /**
  * Primary indexed Postgres search & ranking entry point for MCP tools.
- * Calls `mcp_search_ads(...)` directly inside Postgres and returns ONLY the requested
+ * Calls `mcp_search_ads(...)` directly inside Postgres (or `hybridAiSearchAds`
+ * when `semantic: true` and `query` is provided) and returns ONLY the requested
  * small slice (default 8, max 15 ads; max 20 when scoped to a folder) plus exact `totalMatched`.
  * Never loads all 5,872 JSONB rows into serverless memory.
  */
@@ -1312,6 +1328,90 @@ export async function searchAndRankAds(filters: SearchAdsFilters) {
   let targetBrand: Brand | null = null;
   if (filters.brand && filters.brand !== "all") {
     targetBrand = await resolveBrand(filters.brand);
+  }
+
+  // Hybrid semantic vector + FTS path when `semantic: true` and query is provided
+  if (filters.semantic && filters.query?.trim()) {
+    const fetchLimit = Math.min(40, Math.max(limit + offset, 20));
+    const aiRes = await hybridAiSearchAds({
+      query: filters.query.trim(),
+      brandId: targetBrand ? targetBrand.id : null,
+      brandQuery:
+        !targetBrand && filters.brand && filters.brand !== "all"
+          ? filters.brand.trim()
+          : null,
+      market:
+        filters.market && filters.market !== "ALL" && filters.market !== "GLOBAL"
+          ? filters.market
+          : null,
+      mediaType:
+        filters.media_type && filters.media_type !== "all" ? filters.media_type : null,
+      minActiveDays:
+        typeof filters.min_active_days === "number" && filters.min_active_days > 0
+          ? filters.min_active_days
+          : null,
+      limit: fetchLimit,
+      offset: 0,
+    });
+
+    let pool = aiRes.ads;
+    if (filters.scaled_only) {
+      pool = pool.filter((a) => (a.duplicated_count || 1) >= 3);
+    }
+    if (filters.has_transcript) {
+      pool = pool.filter((a) => Boolean(a.ai_transcript?.trim()));
+    }
+    if (filters.dedicated_lp_only) {
+      pool = pool.filter((a) => isDedicatedLandingPage(a.landing_page_path, a.landing_page_url));
+    }
+    if (filters.folder_id) {
+      pool = pool.filter((a) => (a.board_ids || []).includes(filters.folder_id!));
+    }
+    if (typeof filters.min_reach === "number" && filters.min_reach > 0) {
+      pool = pool.filter((a) => (a.eu_reach || 0) >= filters.min_reach!);
+    }
+    if (filters.platform && filters.platform !== "all") {
+      const pLower = filters.platform.toLowerCase();
+      pool = pool.filter((a) =>
+        (a.platforms || []).some((p) => p.toLowerCase().includes(pLower))
+      );
+    }
+    if (filters.country && filters.country !== "all") {
+      const cCode = filters.country.trim().toUpperCase();
+      pool = pool.filter((a) => {
+        const summary = summarizeAdAudience(a);
+        return (
+          summary.countries.some((c) => c.code === cCode) ||
+          (a.targeted_countries || []).some((c) => c.toUpperCase() === cCode)
+        );
+      });
+    }
+    if (filters.gender && filters.gender !== "all") {
+      pool = pool.filter((a) => {
+        const summary = summarizeAdAudience(a);
+        return summary.hasData && summary.dominantGender === filters.gender;
+      });
+    }
+    if (filters.age_bucket && filters.age_bucket !== "all") {
+      pool = pool.filter((a) => adMatchesAgeBucket(a, filters.age_bucket!));
+    }
+
+    const brands = mcpCache.brands?.value ?? (targetBrand ? [targetBrand] : await loadAllBrands());
+    const rankIndex = buildAdRankIndex(pool, brands);
+    const slice = pool.slice(offset, offset + limit);
+
+    return {
+      totalMatched: Math.max(pool.length, aiRes.totalMatched),
+      offset,
+      limit,
+      resolvedBrand: targetBrand
+        ? { id: targetBrand.id, name: targetBrand.name }
+        : null,
+      items: slice.map((ad) => serializeAdSummary(ad, rankIndex.get(ad.id), baseOrigin)),
+      rankIndex,
+      brands,
+      searchMode: aiRes.mode,
+    };
   }
 
   const supabase = getSupabaseServerClient();

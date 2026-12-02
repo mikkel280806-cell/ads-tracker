@@ -16,15 +16,16 @@ import {
   Calendar,
   Check,
   ChevronDown,
-  ChevronsUpDown,
   Folder,
   Hammer,
   Info,
   ListFilter,
+  Loader2,
   PackagePlus,
   Plus,
   Radar,
   Search,
+  Sparkles,
   Store,
   Terminal,
   Users,
@@ -47,6 +48,7 @@ import { ShopsTableView } from "./ShopsTableView";
 import { ShopAnalyticsView } from "./ShopAnalyticsView";
 import { SidebarPixelWave } from "./SidebarPixelWave";
 import { McpModal } from "./McpModal";
+import { AuthUserMenu } from "./AuthUserMenu";
 import {
   ExploreSkeleton,
   FoldersSkeleton,
@@ -124,6 +126,18 @@ export function AdVaultApp({ initialStatus }: AdVaultAppProps) {
   // Explore state
   const [search, setSearch] = useState("");
   const deferredSearch = useDeferredValue(search);
+  const [aiSearchEnabled, setAiSearchEnabled] = useState(false);
+  const [aiSearchLoading, setAiSearchLoading] = useState(false);
+  const [aiSearchError, setAiSearchError] = useState<string | null>(null);
+  const [aiSearchResult, setAiSearchResult] = useState<{
+    query: string;
+    mode: "hybrid_vector" | "fts_fallback";
+    totalMatched: number;
+    configured: boolean;
+    embeddedCount: number;
+    ads: Ad[];
+  } | null>(null);
+  const aiSearchAbortRef = useRef<AbortController | null>(null);
   const [marketFilter, setMarketFilter] = useState<"ALL" | MarketCode>("ALL");
   const [mediaFilter, setMediaFilter] = useState<"all" | "video" | "image" | "carousel">("all");
   const [platformFilter, setPlatformFilter] = useState<string>("all");
@@ -684,8 +698,113 @@ export function AdVaultApp({ initialStatus }: AdVaultAppProps) {
     [navigateWithSkeleton]
   );
 
+  const runAiSearch = useCallback(
+    async (rawQuery: string) => {
+      const q = rawQuery.trim();
+      aiSearchAbortRef.current?.abort();
+
+      if (!q) {
+        setAiSearchLoading(false);
+        setAiSearchError(null);
+        setAiSearchResult(null);
+        return;
+      }
+
+      const controller = new AbortController();
+      aiSearchAbortRef.current = controller;
+      setAiSearchLoading(true);
+      setAiSearchError(null);
+
+      try {
+        const res = await fetch("/api/ai-search", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          signal: controller.signal,
+          body: JSON.stringify({
+            query: q,
+            market: marketFilter !== "ALL" ? marketFilter : undefined,
+            mediaType: mediaFilter !== "all" ? mediaFilter : undefined,
+            brandId: brandFilter !== "all" ? brandFilter : undefined,
+            limit: 60,
+          }),
+        });
+        const data = await res.json().catch(() => null);
+        if (controller.signal.aborted) return;
+
+        if (!res.ok || !data?.ok || !Array.isArray(data.ads)) {
+          setAiSearchError(
+            data?.error || data?.message || "Kunne ikke udføre AI-søgning lige nu."
+          );
+          setAiSearchResult(null);
+          return;
+        }
+
+        const matchedAds = data.ads as Ad[];
+        setAiSearchResult({
+          query: q,
+          mode: data.mode === "hybrid_vector" ? "hybrid_vector" : "fts_fallback",
+          totalMatched:
+            typeof data.totalMatched === "number"
+              ? data.totalMatched
+              : matchedAds.length,
+          configured: Boolean(data.configured),
+          embeddedCount:
+            typeof data.embeddedCount === "number" ? data.embeddedCount : 0,
+          ads: matchedAds,
+        });
+
+        // Merge any ads not yet streamed into local catalog so opening/saving/analyzing works seamlessly
+        if (matchedAds.length > 0) {
+          startTransition(() => {
+            setAds((prev) => {
+              const existingIds = new Set(prev.map((a) => a.id));
+              const missing = matchedAds.filter((a) => !existingIds.has(a.id));
+              if (missing.length === 0) return prev;
+              return dedupeAds([...prev, ...missing]);
+            });
+          });
+        }
+      } catch (err) {
+        if ((err as { name?: string })?.name === "AbortError") return;
+        setAiSearchError("Netværksfejl ved AI-søgning. Prøv igen.");
+        setAiSearchResult(null);
+      } finally {
+        if (!controller.signal.aborted) {
+          setAiSearchLoading(false);
+        }
+      }
+    },
+    [marketFilter, mediaFilter, brandFilter]
+  );
+
+  // Debounced (~450ms) AI Search execution when AI Search toggle is active
+  useEffect(() => {
+    if (!aiSearchEnabled) {
+      aiSearchAbortRef.current?.abort();
+      return;
+    }
+
+    const q = search.trim();
+    if (!q) {
+      aiSearchAbortRef.current?.abort();
+      return;
+    }
+
+    const timer = window.setTimeout(() => {
+      void runAiSearch(q);
+    }, 450);
+
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [aiSearchEnabled, search, runAiSearch]);
+
   // Brand-relative Ad Rank & Impressions intelligence index across all deduplicated ads
   const dedupedAds = useMemo(() => dedupeAds(ads), [ads]);
+  const dedupedAdsById = useMemo(
+    () => new Map(dedupedAds.map((a) => [a.id, a])),
+    [dedupedAds]
+  );
   const adRankIndex = useMemo(
     () => buildAdRankIndex(dedupedAds, brands),
     [dedupedAds, brands]
@@ -798,8 +917,65 @@ export function AdVaultApp({ initialStatus }: AdVaultAppProps) {
     deferredSearch,
   ]);
 
+  const isAiSearchActive = Boolean(
+    aiSearchEnabled && search.trim().length > 0 && aiSearchResult
+  );
+
   // Filtered & sorted Explore ads (only tracked paid ads — excludes personal folder uploads / organic IG Reels)
   const visibleAds = useMemo(() => {
+    if (isAiSearchActive && aiSearchResult) {
+      return aiSearchResult.ads
+        .map((ad) => dedupedAdsById.get(ad.id) ?? ad)
+        .filter((ad) => {
+          if (timeFilter !== "all") {
+            const days = getActiveDays(ad.started_running_at);
+            if (timeFilter === "7d" && days > 7) return false;
+            if (timeFilter === "30d" && days > 30) return false;
+            if (timeFilter === "90d" && days > 90) return false;
+          }
+          if (platformFilter !== "all" && !(ad.platforms || []).includes(platformFilter)) {
+            return false;
+          }
+          if (countryFilter !== "all") {
+            const inTargeted = (ad.targeted_countries || []).includes(countryFilter);
+            const inBreakdown = (ad.audience_breakdown || []).some(
+              (b) => b.country === countryFilter
+            );
+            if (!inTargeted && !inBreakdown) return false;
+          }
+          if (genderFilter !== "all") {
+            const aud = summarizeAdAudience(ad);
+            if (!aud.hasBreakdown && !aud.targetGender) return false;
+            if (aud.dominantGender !== genderFilter) return false;
+          }
+          if (ageFilter !== "all" && !adMatchesAgeBucket(ad, ageFilter)) {
+            return false;
+          }
+          if (minReachFilter !== "all") {
+            const reach = ad.eu_reach || 0;
+            const threshold =
+              minReachFilter === "500k"
+                ? 500_000
+                : minReachFilter === "100k"
+                  ? 100_000
+                  : minReachFilter === "50k"
+                    ? 50_000
+                    : 10_000;
+            if (reach < threshold) return false;
+          }
+          if (scaledOnly && (ad.duplicated_count || 1) < 3) {
+            return false;
+          }
+          if (rankMin !== null || rankMax !== null) {
+            const meta = adRankIndex.get(ad.id);
+            const br = meta?.brandRank ?? 999;
+            if (rankMin !== null && br < rankMin) return false;
+            if (rankMax !== null && br > rankMax) return false;
+          }
+          return true;
+        });
+    }
+
     const list =
       marketFilter === "ALL"
         ? nonMarketFilteredAds
@@ -832,6 +1008,18 @@ export function AdVaultApp({ initialStatus }: AdVaultAppProps) {
 
     return sortAdsForExplore(list, adRankIndex, brandFilter !== "all");
   }, [
+    isAiSearchActive,
+    aiSearchResult,
+    dedupedAdsById,
+    timeFilter,
+    platformFilter,
+    countryFilter,
+    genderFilter,
+    ageFilter,
+    minReachFilter,
+    scaledOnly,
+    rankMin,
+    rankMax,
     nonMarketFilteredAds,
     adRankIndex,
     marketFilter,
@@ -884,6 +1072,8 @@ export function AdVaultApp({ initialStatus }: AdVaultAppProps) {
     setRankMinDraft("");
     setRankMaxDraft("");
     setSearch("");
+    setAiSearchResult(null);
+    setAiSearchError(null);
     setVisibleLimit(48);
   };
 
@@ -966,8 +1156,11 @@ export function AdVaultApp({ initialStatus }: AdVaultAppProps) {
   }, [view, catalogLoaded, visibleAds.length, visibleLimit]);
 
   const activeAd = useMemo(
-    () => ads.find((a) => a.id === activeAdId) || null,
-    [ads, activeAdId]
+    () =>
+      ads.find((a) => a.id === activeAdId) ||
+      aiSearchResult?.ads.find((a) => a.id === activeAdId) ||
+      null,
+    [ads, aiSearchResult, activeAdId]
   );
 
   const selectedShop = useMemo(
@@ -1029,7 +1222,6 @@ export function AdVaultApp({ initialStatus }: AdVaultAppProps) {
   // (and immediately load the selected brand's ads if brandFilter is set!)
   useEffect(() => {
     if (fullAdsLoaded) {
-      setFilteredServerCounts(null);
       return;
     }
 
@@ -1049,7 +1241,6 @@ export function AdVaultApp({ initialStatus }: AdVaultAppProps) {
     }
 
     if (!hasNonMarketFilters) {
-      setFilteredServerCounts(null);
       return;
     }
 
@@ -1112,11 +1303,12 @@ export function AdVaultApp({ initialStatus }: AdVaultAppProps) {
   ]);
 
   const displayAdsTotal: number | null = useMemo(() => {
+    if (isAiSearchActive) return visibleAds.length;
     if (!displayMarketCounts) return null;
     if (marketFilter === "DK") return displayMarketCounts.dk;
     if (marketFilter === "US") return displayMarketCounts.us;
     return displayMarketCounts.all;
-  }, [displayMarketCounts, marketFilter]);
+  }, [isAiSearchActive, visibleAds.length, displayMarketCounts, marketFilter]);
 
   const availableAdCountries = useMemo(() => {
     const counts = new Map<string, number>();
@@ -1204,15 +1396,18 @@ export function AdVaultApp({ initialStatus }: AdVaultAppProps) {
           className="h-[22px] w-auto select-none"
         />
       </button>
-      <button
-        type="button"
-        data-no-glass="true"
-        onClick={() => setMcpModalOpen(true)}
-        className="inline-flex items-center gap-1.5 rounded-lg border border-[#E6E9F0] bg-[#F8FAFC] px-2.5 py-1 text-[11.5px] font-semibold text-[#0F172A] transition-colors hover:bg-[#F1F5F9]"
-      >
-        <Terminal className="h-3.5 w-3.5 text-[#0F172A]" />
-        MCP
-      </button>
+      <div className="flex items-center gap-2">
+        <button
+          type="button"
+          data-no-glass="true"
+          onClick={() => setMcpModalOpen(true)}
+          className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[#E6E9F0] bg-[#F8FAFC] px-2.5 text-[11.5px] font-semibold text-[#0F172A] transition-colors hover:bg-[#F1F5F9]"
+        >
+          <Terminal className="h-3.5 w-3.5 text-[#0F172A]" />
+          MCP
+        </button>
+        <AuthUserMenu variant="light" />
+      </div>
     </header>
     <div className="flake-app-shell flex w-full overflow-hidden bg-[#F7F8FB] lg:bg-[#050811]">
       {/* =====================================================================
@@ -1459,26 +1654,7 @@ export function AdVaultApp({ initialStatus }: AdVaultAppProps) {
             <span className="truncate">Affiliate program</span>
           </button>
 
-          <button
-            type="button"
-            data-no-glass="true"
-            className="!mt-4 flex w-full items-center justify-between gap-2.5 rounded-xl px-2 py-2 text-left transition-colors hover:bg-white/[0.06]"
-          >
-            <span className="flex min-w-0 items-center gap-2.5">
-              <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[#2A3142] font-display text-[13px] font-bold text-white ring-1 ring-white/15">
-                M
-              </span>
-              <span className="min-w-0">
-                <span className="block truncate font-display text-[13px] font-semibold leading-tight text-white">
-                  Mikkel Petersen
-                </span>
-                <span className="block truncate text-[11px] leading-tight text-white/50">
-                  mikkel280806@gmail.com
-                </span>
-              </span>
-            </span>
-            <ChevronsUpDown className="h-3.5 w-3.5 shrink-0 text-white/45" />
-          </button>
+          <AuthUserMenu variant="sidebar" className="!mt-4" />
         </div>
       </aside>
 
@@ -1549,52 +1725,183 @@ export function AdVaultApp({ initialStatus }: AdVaultAppProps) {
              ================================================================= */}
           {view === "explore" && (
             <div className="animate-view-in space-y-4">
-              {/* Header: Title + live count left · Centered top search middle · balanced spacer right */}
-              <div className="grid grid-cols-1 items-center gap-3 md:grid-cols-[1fr_minmax(260px,420px)_1fr]">
-                <div className="flex items-center gap-3">
-                  <h1 className="font-display text-[22px] font-bold leading-tight text-[#0F172A]">
-                    Ads
-                  </h1>
-                  <span className="inline-flex min-w-[46px] items-center justify-center rounded-xl border border-[#ECEFF5] bg-white px-2.5 py-1 font-mono-num text-[12.5px] font-semibold text-[#334155] shadow-[0_2px_8px_rgba(15,23,42,0.06)]">
-                    {displayAdsTotal !== null ? (
-                      displayAdsTotal.toLocaleString("fr-FR")
-                    ) : (
-                      <span className="inline-block h-3.5 w-9 animate-pulse rounded bg-[#EEF1F6]" />
-                    )}
-                  </span>
-                </div>
+              {/* Header: Title + live count left · Centered top search + AI Search toggle middle · balanced spacer right */}
+              <div className="space-y-2">
+                <div className="grid grid-cols-1 items-center gap-3 md:grid-cols-[1fr_minmax(320px,520px)_1fr]">
+                  <div className="flex items-center gap-3">
+                    <h1 className="font-display text-[22px] font-bold leading-tight text-[#0F172A]">
+                      Ads
+                    </h1>
+                    <span className="inline-flex min-w-[46px] items-center justify-center rounded-xl border border-[#ECEFF5] bg-white px-2.5 py-1 font-mono-num text-[12.5px] font-semibold text-[#334155] shadow-[0_2px_8px_rgba(15,23,42,0.06)]">
+                      {displayAdsTotal !== null ? (
+                        displayAdsTotal.toLocaleString("fr-FR")
+                      ) : (
+                        <span className="inline-block h-3.5 w-9 animate-pulse rounded bg-[#EEF1F6]" />
+                      )}
+                    </span>
+                  </div>
 
-                {/* Centered Top Search Bar */}
-                <div className="relative w-full">
-                  <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[#94A3B8]" />
-                  <input
-                    id="explore-search-input"
-                    type="search"
-                    value={search}
-                    onChange={(e) => {
-                      setSearch(e.target.value);
-                      setVisibleLimit(24);
-                    }}
-                    placeholder="Search brands or keywords..."
-                    className="w-full rounded-xl border border-[#E6E9F0] bg-white py-2 pl-9.5 pr-8 text-[16px] text-[#0F172A] shadow-[0_1px_3px_rgba(15,23,42,0.03)] outline-none transition-all placeholder:text-[#94A3B8] focus:border-[#CBD5E1] focus:shadow-[0_4px_14px_-4px_rgba(15,23,42,0.08)] sm:text-[13px]"
-                  />
-                  {search && (
+                  {/* Centered Top Search Bar with Integrated AI Search Mode */}
+                  <div
+                    className={`flex w-full items-center gap-1.5 rounded-xl border bg-white py-1 pl-3 pr-1.5 transition-all ${
+                      aiSearchEnabled
+                        ? "border-[#0027eb]/35 shadow-[0_4px_16px_-4px_rgba(0,39,235,0.14)]"
+                        : "border-[#E6E9F0] shadow-[0_1px_3px_rgba(15,23,42,0.03)] focus-within:border-[#CBD5E1] focus-within:shadow-[0_4px_14px_-4px_rgba(15,23,42,0.08)]"
+                    }`}
+                  >
+                    {aiSearchEnabled && aiSearchLoading ? (
+                      <Loader2 className="h-4 w-4 shrink-0 animate-spin text-[#0027eb]" />
+                    ) : aiSearchEnabled ? (
+                      <Sparkles className="h-4 w-4 shrink-0 text-[#0027eb]" />
+                    ) : (
+                      <Search className="h-4 w-4 shrink-0 text-[#94A3B8]" />
+                    )}
+                    <input
+                      id="explore-search-input"
+                      type="search"
+                      value={search}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setSearch(val);
+                        if (!val.trim()) {
+                          aiSearchAbortRef.current?.abort();
+                          setAiSearchLoading(false);
+                          setAiSearchError(null);
+                          setAiSearchResult(null);
+                        }
+                        setVisibleLimit(24);
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" && aiSearchEnabled) {
+                          e.preventDefault();
+                          void runAiSearch(search);
+                        }
+                      }}
+                      placeholder={
+                        aiSearchEnabled
+                          ? "AI Search: fx UGC video med curiosity hook mod rygsmerter..."
+                          : "Search brands or keywords..."
+                      }
+                      className="min-w-0 flex-1 bg-transparent py-1 text-[16px] text-[#0F172A] outline-none placeholder:text-[#94A3B8] sm:text-[13px]"
+                    />
+                    {search && (
+                      <button
+                        type="button"
+                        data-no-glass="true"
+                        onClick={() => {
+                          setSearch("");
+                          setAiSearchResult(null);
+                          setAiSearchError(null);
+                          setVisibleLimit(24);
+                        }}
+                        aria-label="Clear search"
+                        className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[#94A3B8] transition-colors hover:bg-[#F1F5F9] hover:text-[#475569]"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    )}
                     <button
                       type="button"
                       data-no-glass="true"
+                      aria-pressed={aiSearchEnabled}
                       onClick={() => {
-                        setSearch("");
-                        setVisibleLimit(24);
+                        setAiSearchEnabled((prev) => {
+                          const next = !prev;
+                          if (!next) {
+                            aiSearchAbortRef.current?.abort();
+                            setAiSearchResult(null);
+                            setAiSearchError(null);
+                            setAiSearchLoading(false);
+                          }
+                          return next;
+                        });
+                        setVisibleLimit(48);
                       }}
-                      aria-label="Clear search"
-                      className="absolute right-2.5 top-1/2 flex h-5 w-5 -translate-y-1/2 items-center justify-center rounded-full text-[#94A3B8] transition-colors hover:bg-[#F1F5F9] hover:text-[#475569]"
+                      className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg px-2.5 py-1.5 text-[11.5px] font-semibold transition-all ${
+                        aiSearchEnabled
+                          ? "adtrack-btn-primary text-white"
+                          : "bg-[#F3F5F9] text-[#475569] hover:bg-[#E8ECF4] hover:text-[#0F172A]"
+                      }`}
                     >
-                      <X className="h-3.5 w-3.5" />
+                      <Sparkles className="h-3 w-3 shrink-0" />
+                      <span>AI Search</span>
                     </button>
-                  )}
+                  </div>
+
+                  <div className="hidden md:block" />
                 </div>
 
-                <div className="hidden md:block" />
+                {/* Subtle 1-Line AI Search Status Strip */}
+                {aiSearchEnabled &&
+                  search.trim().length > 0 &&
+                  (aiSearchLoading || aiSearchResult || aiSearchError) && (
+                    <div className="mx-auto flex w-full max-w-[520px] items-center justify-between gap-2 rounded-xl border border-[#ECEFF5] bg-[#FAFBFD] px-3 py-1.5 text-[11.5px] text-[#475569]">
+                      <div className="flex min-w-0 items-center gap-2">
+                        {aiSearchLoading ? (
+                          <>
+                            <Loader2 className="h-3 w-3 shrink-0 animate-spin text-[#0027eb]" />
+                            <span className="truncate">
+                              AI Search søger efter &ldquo;{search.trim()}&rdquo;...
+                            </span>
+                          </>
+                        ) : aiSearchError ? (
+                          <span className="truncate text-[#BE123C]">
+                            {aiSearchError}
+                          </span>
+                        ) : aiSearchResult ? (
+                          <>
+                            <span
+                              className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                                aiSearchResult.mode === "hybrid_vector"
+                                  ? "bg-[#0027eb]"
+                                  : "bg-[#64748B]"
+                              }`}
+                            />
+                            <span className="truncate">
+                              {aiSearchResult.mode === "hybrid_vector" ? (
+                                <>
+                                  <strong className="font-semibold text-[#0F172A]">
+                                    AI Search
+                                  </strong>{" "}
+                                  · {visibleAds.length} match (Hybrid Vector + FTS)
+                                </>
+                              ) : !aiSearchResult.configured ? (
+                                <>
+                                  <strong className="font-semibold text-[#0F172A]">
+                                    Smart Search
+                                  </strong>{" "}
+                                  · {visibleAds.length} match (tilføj GEMINI_API_KEY for vector embeddings)
+                                </>
+                              ) : (
+                                <>
+                                  <strong className="font-semibold text-[#0F172A]">
+                                    Smart Search
+                                  </strong>{" "}
+                                  · {visibleAds.length} match (FTS)
+                                </>
+                              )}
+                            </span>
+                          </>
+                        ) : null}
+                      </div>
+                      <button
+                        type="button"
+                        data-no-glass="true"
+                        onClick={() => {
+                          aiSearchAbortRef.current?.abort();
+                          setSearch("");
+                          setAiSearchEnabled(false);
+                          setAiSearchResult(null);
+                          setAiSearchError(null);
+                          setAiSearchLoading(false);
+                          setVisibleLimit(48);
+                        }}
+                        className="shrink-0 font-semibold text-[#0027eb] hover:underline"
+                      >
+                        Nulstil
+                      </button>
+                    </div>
+                  )}
               </div>
 
               {/* UNIFIED FILTER BAR — Exact same layout & bordered pill design as Shops */}

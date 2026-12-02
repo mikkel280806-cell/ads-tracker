@@ -39,6 +39,7 @@ import {
   MetaInfinityIcon,
 } from "./BrandIcons";
 import { FlakePopover } from "./ui/FlakeDropdown";
+import { AiAnalysisPanel } from "./AiAnalysisPanel";
 
 interface AdDetailSheetProps {
   ad: Ad | null;
@@ -87,7 +88,7 @@ export function AdDetailSheet({
   const [copyExpanded, setCopyExpanded] = useState(false);
   const [folderMenuOpen, setFolderMenuOpen] = useState(false);
   const folderBtnRef = useRef<HTMLButtonElement | null>(null);
-  const [rightTab, setRightTab] = useState<"details" | "script">("details");
+  const [rightTab, setRightTab] = useState<"details" | "ai" | "script">("details");
   const [failedVideoKey, setFailedVideoKey] = useState<string | null>(null);
   const [failedImgKey, setFailedImgKey] = useState<string | null>(null);
   const [failedFallbackKey, setFailedFallbackKey] = useState<string | null>(null);
@@ -1110,30 +1111,52 @@ export function AdDetailSheet({
             RIGHT PANE: CLEAN DETAILS & SCRIPT INSPECTOR
            =================================================================== */}
         <div className="flex shrink-0 flex-col border-t border-[#ECEFF5] bg-white lg:min-h-0 lg:w-[40%] lg:shrink lg:border-t-0">
-          {/* Top 2 Big Equal Tabs + Desktop Close Button */}
+          {/* Top 3 Inspector Tabs + Desktop Close Button */}
           <div className="flex shrink-0 items-center border-b border-[#ECEFF5]">
-            <div className="grid flex-1 grid-cols-2">
+            <div className="flex flex-1 items-stretch">
               <button
                 type="button"
                 onClick={() => setRightTab("details")}
-                className={`border-b-2 py-3.5 text-center font-display text-[13.5px] font-semibold transition-colors ${
+                className={`flex-1 whitespace-nowrap border-b-2 px-2 py-3.5 text-center font-display text-[12.5px] font-semibold transition-colors sm:px-3 sm:text-[13px] ${
                   rightTab === "details"
                     ? "border-[#0F172A] text-[#0F172A]"
                     : "border-transparent text-[#64748B] hover:text-[#0F172A]"
                 }`}
               >
-                {isOrganic ? "Video Details" : "Ad Details"}
+                Detaljer
+              </button>
+              <button
+                type="button"
+                onClick={() => setRightTab("ai")}
+                className={`inline-flex flex-1 items-center justify-center gap-1.5 whitespace-nowrap border-b-2 px-2 py-3.5 font-display text-[12.5px] font-semibold transition-colors sm:px-3 sm:text-[13px] ${
+                  rightTab === "ai"
+                    ? "border-[#0F172A] text-[#0F172A]"
+                    : "border-transparent text-[#64748B] hover:text-[#0F172A]"
+                }`}
+              >
+                <span>AI Analysis</span>
+                {ad.ai_analysis ? (
+                  <span
+                    className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#0027eb]"
+                    aria-label="Analyseret"
+                  />
+                ) : (
+                  <span className="rounded-md bg-[#0027eb]/[0.08] px-1.5 py-0.5 text-[10px] font-semibold leading-none text-[#0027eb]">
+                    New
+                  </span>
+                )}
               </button>
               <button
                 type="button"
                 onClick={() => setRightTab("script")}
-                className={`inline-flex items-center justify-center gap-1.5 border-b-2 py-3.5 font-display text-[13.5px] font-semibold transition-colors ${
+                className={`inline-flex flex-1 items-center justify-center gap-1.5 whitespace-nowrap border-b-2 px-2 py-3.5 font-display text-[12.5px] font-semibold transition-colors sm:px-3 sm:text-[13px] ${
                   rightTab === "script"
                     ? "border-[#0F172A] text-[#0F172A]"
                     : "border-transparent text-[#64748B] hover:text-[#0F172A]"
                 }`}
               >
-                <span>{isOrganic ? "Script & Notes" : "Copy & Notes"}</span>
+                <span className="sm:hidden">Script</span>
+                <span className="hidden sm:inline">Script / Transskript</span>
               </button>
             </div>
 
@@ -1879,6 +1902,10 @@ export function AdDetailSheet({
                   </div>
                 )}
               </div>
+            )}
+
+            {rightTab === "ai" && (
+              <AiAnalysisPanel key={ad.id} ad={ad} onUpdateAd={onUpdateAd} />
             )}
 
             {rightTab === "script" && (

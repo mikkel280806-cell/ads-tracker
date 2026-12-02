@@ -77,7 +77,7 @@ export async function GET(request: Request) {
         authorization_server: `${reqOrigin}/.well-known/oauth-authorization-server`,
       },
       configured: Boolean(process.env.FLAKE_MCP_API_KEY?.trim()),
-      toolsCount: 18,
+      toolsCount: 19,
       resourcesCount: 5,
       promptsCount: 6,
     });

@@ -11,6 +11,30 @@ export interface ScriptBreakdown {
   cta: string;
 }
 
+export interface AdAiAnalysis {
+  scores: {
+    curiosity: number;     // 0-100
+    empowerment: number;   // 0-100
+    achievement: number;   // 0-100
+    fear: number;          // 0-100
+    urgency: number;       // 0-100
+    nurturance: number;    // 0-100
+  };
+  content_style: string;   // e.g. "Product Demonstration", "UGC Testimonial", etc.
+  creative_target: string; // e.g. "Women curious about teeth whitening"
+  persona: {
+    age_range: string;     // e.g. "25-50"
+    gender: "Woman" | "Man" | "All";
+    summary: string;
+  };
+  hook_type: string;       // e.g. "Curiosity gap", "Before/after", "Problem/solution"
+  visual_hook: string;     // 1-sentence description of opening visual
+  semantic_summary: string;// 2-sentence search-optimized summary
+  key_takeaways: string[]; // 3 concise actionable takeaways
+  model: string;
+  analyzed_at: string;
+}
+
 export interface CountryShare {
   code: string;
   flag: string;
@@ -200,6 +224,7 @@ export interface Ad {
   ai_why_it_works?: string[];
   ai_provider?: string;
   ai_analyzed_at?: string;
+  ai_analysis?: AdAiAnalysis;
   tags: string[];
   board_ids: string[];
   user_notes: string;
@@ -216,5 +241,6 @@ export interface ConnectorStatus {
   transcription: boolean;
   passcodeLock: boolean;
   mcp: boolean;
+  geminiAi?: boolean;
   mode: "live" | "demo";
 }
