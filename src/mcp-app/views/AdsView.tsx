@@ -49,6 +49,7 @@ export function AdCardItem({
   folders?: McpFolder[];
   ctx: AppActionsContext;
 }) {
+  const [videoFailed, setVideoFailed] = useState(false);
   const displayRank = rank ?? ad.brand_rank ?? null;
   const medal = medalStyle(displayRank);
 
@@ -71,15 +72,16 @@ export function AdCardItem({
   return (
     <article className="flk-ad-card">
       <div className="flk-ad-media">
-        {ad.media_type === "video" && ad.media_url ? (
+        {ad.media_type === "video" && ad.media_url && !videoFailed ? (
           <video
             src={ad.media_url}
             poster={ad.thumbnail_url || undefined}
             controls
             playsInline
             preload="metadata"
+            onError={() => setVideoFailed(true)}
           />
-        ) : ad.thumbnail_url || ad.media_url ? (
+        ) : ad.thumbnail_url || (!videoFailed && ad.media_url) ? (
           <img
             src={ad.thumbnail_url || ad.media_url}
             alt={ad.headline || ad.brand_name}

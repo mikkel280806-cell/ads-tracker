@@ -88,7 +88,9 @@ export function AdDetailSheet({
   const [folderMenuOpen, setFolderMenuOpen] = useState(false);
   const folderBtnRef = useRef<HTMLButtonElement | null>(null);
   const [rightTab, setRightTab] = useState<"details" | "script">("details");
-  const [failedAdId, setFailedAdId] = useState<string | null>(null);
+  const [failedVideoKey, setFailedVideoKey] = useState<string | null>(null);
+  const [failedImgKey, setFailedImgKey] = useState<string | null>(null);
+  const [failedFallbackKey, setFailedFallbackKey] = useState<string | null>(null);
   const [carouselIdx, setCarouselIdx] = useState(0);
   const touchStartXRef = useRef<number | null>(null);
 
@@ -213,7 +215,9 @@ export function AdDetailSheet({
       display_format: editMediaType === "video" ? "VIDEO" : "IMAGE",
       ai_format: editMediaType === "video" ? "Organic Video" : "Organic Image",
     });
-    setFailedAdId(null);
+    setFailedVideoKey(null);
+    setFailedImgKey(null);
+    setFailedFallbackKey(null);
     setEditingMedia(false);
   };
 
@@ -404,7 +408,6 @@ export function AdDetailSheet({
 
   if (!ad) return null;
 
-  const mediaFailed = failedAdId === ad.id;
   const transcribeError = transcribeErrorByAdId[ad.id] || null;
 
   const carouselSlides =
@@ -416,22 +419,34 @@ export function AdDetailSheet({
     : 0;
   const activeSlide = carouselSlides ? carouselSlides[safeSlideIdx] : null;
 
+  const mediaKey = `${ad.id}:${safeSlideIdx}`;
+  const videoFailed = failedVideoKey === mediaKey;
+  const imgFailed = failedImgKey === mediaKey;
+  const fallbackFailed = failedFallbackKey === mediaKey;
+
   const activeMediaUrl = activeSlide ? activeSlide.media_url : ad.media_url;
   const activeMediaType = activeSlide ? activeSlide.media_type : ad.media_type;
 
+  const isRawVideoUrl = /\.(mp4|webm|mov)(\?|$)/i.test(activeMediaUrl);
   const isVideoFile =
-    !mediaFailed &&
+    !videoFailed &&
     activeMediaType === "video" &&
-    /\.(mp4|webm|mov)(\?|$)/i.test(activeMediaUrl);
+    isRawVideoUrl;
 
-  const displayImage = mediaFailed
-    ? ad.fallback_image_url || ""
-    : activeSlide
-      ? activeSlide.thumbnail_url ||
-        (!isVideoFile ? activeSlide.media_url : "") ||
-        ad.thumbnail_url ||
-        ""
-      : ad.thumbnail_url || ad.fallback_image_url || ad.media_url || "";
+  const primaryThumb = activeSlide
+    ? activeSlide.thumbnail_url ||
+      (!isRawVideoUrl ? activeSlide.media_url : "") ||
+      ad.thumbnail_url ||
+      ""
+    : ad.thumbnail_url || (!isRawVideoUrl ? ad.media_url : "") || "";
+
+  const displayImage = fallbackFailed
+    ? ""
+    : imgFailed
+      ? ad.fallback_image_url && ad.fallback_image_url !== primaryThumb
+        ? ad.fallback_image_url
+        : ""
+      : primaryThumb || ad.fallback_image_url || "";
 
   const downloadUrl = isVideoFile ? activeMediaUrl : displayImage;
   const activeLandingUrl = activeSlide?.landing_page_url || ad.landing_page_url;
@@ -446,7 +461,6 @@ export function AdDetailSheet({
 
   const stepCarousel = (delta: number) => {
     if (!carouselSlides) return;
-    setFailedAdId(null);
     setCarouselIdx(
       (prev) => (prev + delta + carouselSlides.length) % carouselSlides.length
     );
@@ -932,7 +946,7 @@ export function AdDetailSheet({
                           a.currentTime = e.currentTarget.currentTime;
                         }
                       }}
-                      onError={() => setFailedAdId(ad.id)}
+                      onError={() => setFailedVideoKey(mediaKey)}
                       className="max-h-[58vh] w-full bg-black object-contain lg:max-h-[68vh]"
                     />
                     {autoplayMuted && (
@@ -977,7 +991,8 @@ export function AdDetailSheet({
                     src={displayImage}
                     alt={activeHeadline}
                     onError={() => {
-                      if (!mediaFailed) setFailedAdId(ad.id);
+                      if (!imgFailed) setFailedImgKey(mediaKey);
+                      else setFailedFallbackKey(mediaKey);
                     }}
                     className="max-h-[58vh] w-full bg-[#F3F5F9] object-contain lg:max-h-[68vh]"
                   />
@@ -1032,7 +1047,6 @@ export function AdDetailSheet({
                         type="button"
                         data-no-glass="true"
                         onClick={() => {
-                          setFailedAdId(null);
                           setCarouselIdx(idx);
                         }}
                         aria-label={`Vis slide ${idx + 1}`}

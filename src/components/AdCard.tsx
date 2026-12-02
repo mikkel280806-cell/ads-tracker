@@ -39,7 +39,9 @@ export const AdCard = React.memo(function AdCard({
   const [folderMenuOpen, setFolderMenuOpen] = useState(false);
   const [copyExpanded, setCopyExpanded] = useState(false);
   const [isHovered, setIsHovered] = useState(false);
+  const [videoFailed, setVideoFailed] = useState(false);
   const [imgFailed, setImgFailed] = useState(false);
+  const [fallbackFailed, setFallbackFailed] = useState(false);
   const [imgLoaded, setImgLoaded] = useState(false);
   const [naturalRatio, setNaturalRatio] = useState<number | null>(null);
   const [nearViewport, setNearViewport] = useState(false);
@@ -64,15 +66,23 @@ export const AdCard = React.memo(function AdCard({
   const isVideoFile =
     activeMediaType === "video" && /\.(mp4|webm|mov)(\?|$)/i.test(activeMediaUrl);
 
-  const primaryImg = imgFailed
-    ? ad.fallback_image_url || ""
-    : activeSlide
-      ? activeSlide.thumbnail_url || (!isVideoFile ? activeSlide.media_url : "") || ad.thumbnail_url || ""
-      : ad.thumbnail_url || ad.fallback_image_url || (!isVideoFile ? ad.media_url : "") || "";
+  const primaryThumb = activeSlide
+    ? activeSlide.thumbnail_url || (!isVideoFile ? activeSlide.media_url : "") || ad.thumbnail_url || ""
+    : ad.thumbnail_url || (!isVideoFile ? ad.media_url : "") || "";
+
+  const primaryImg = fallbackFailed
+    ? ""
+    : imgFailed
+      ? ad.fallback_image_url && ad.fallback_image_url !== primaryThumb
+        ? ad.fallback_image_url
+        : ""
+      : primaryThumb || ad.fallback_image_url || "";
 
   const stepSlide = (delta: number) => {
     if (!carouselSlides) return;
     setImgFailed(false);
+    setVideoFailed(false);
+    setFallbackFailed(false);
     setSlideIdx((prev) => (prev + delta + carouselSlides.length) % carouselSlides.length);
   };
 
@@ -302,7 +312,7 @@ export const AdCard = React.memo(function AdCard({
           }}
           className="relative w-full cursor-pointer overflow-hidden rounded-[10px] bg-[#F3F5F9]"
         >
-          {isVideoFile && (isHovered || !primaryImg) && !imgFailed ? (
+          {isVideoFile && !videoFailed && (isHovered || !primaryImg) ? (
             <video
               key={activeMediaUrl}
               src={activeMediaUrl}
@@ -318,7 +328,7 @@ export const AdCard = React.memo(function AdCard({
                   setNaturalRatio(v.videoWidth / v.videoHeight);
                 }
               }}
-              onError={() => setImgFailed(true)}
+              onError={() => setVideoFailed(true)}
               className="h-full w-full bg-black object-contain"
             />
           ) : primaryImg ? (
@@ -342,6 +352,7 @@ export const AdCard = React.memo(function AdCard({
                 onError={() => {
                   setImgLoaded(true);
                   if (!imgFailed) setImgFailed(true);
+                  else setFallbackFailed(true);
                 }}
                 className={`h-full w-full object-contain transition-all duration-300 ease-out group-hover:scale-[1.02] ${
                   imgLoaded ? "opacity-100" : "opacity-0"
@@ -360,7 +371,7 @@ export const AdCard = React.memo(function AdCard({
           )}
 
           {/* Frosted Translucent Circular Play Button */}
-          {activeMediaType === "video" && (
+          {activeMediaType === "video" && !videoFailed && (
             <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
               <span className="flex h-11 w-11 items-center justify-center rounded-full border border-white/35 bg-black/35 text-white shadow-md backdrop-blur-md transition-transform duration-200 group-hover:scale-110 group-hover:bg-black/55">
                 <Play className="ml-0.5 h-4 w-4 fill-current" />

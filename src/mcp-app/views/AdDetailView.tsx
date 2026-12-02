@@ -23,6 +23,7 @@ export function AdDetailView({
   ctx: AppActionsContext;
 }) {
   const [slideIdx, setSlideIdx] = useState(0);
+  const [failedVideoKey, setFailedVideoKey] = useState<string | null>(null);
   const [savedFolderIds, setSavedFolderIds] = useState<string[]>(
     ad.folders.map((f) => f.id)
   );
@@ -106,29 +107,43 @@ export function AdDetailView({
       {/* LEFT: Media */}
       <div className="flk-inspector-media">
         {activeSlide ? (
-          activeSlide.media_type === "video" && activeSlide.media_url ? (
+          activeSlide.media_type === "video" &&
+          activeSlide.media_url &&
+          failedVideoKey !== `${ad.id}:${slideIdx}` ? (
             <video
               src={activeSlide.media_url}
               poster={activeSlide.thumbnail_url || undefined}
               controls
               playsInline
+              onError={() => setFailedVideoKey(`${ad.id}:${slideIdx}`)}
             />
           ) : (
             <img
-              src={activeSlide.media_url || activeSlide.thumbnail_url}
+              src={
+                activeSlide.media_type === "video"
+                  ? activeSlide.thumbnail_url
+                  : activeSlide.media_url || activeSlide.thumbnail_url
+              }
               alt={activeSlide.headline || ad.brand_name}
             />
           )
-        ) : ad.media_type === "video" && ad.media_url ? (
+        ) : ad.media_type === "video" &&
+          ad.media_url &&
+          failedVideoKey !== `${ad.id}:0` ? (
           <video
             src={ad.media_url}
             poster={ad.thumbnail_url || undefined}
             controls
             playsInline
+            onError={() => setFailedVideoKey(`${ad.id}:0`)}
           />
         ) : (
           <img
-            src={ad.media_url || ad.thumbnail_url}
+            src={
+              ad.media_type === "video"
+                ? ad.thumbnail_url
+                : ad.media_url || ad.thumbnail_url
+            }
             alt={ad.headline || ad.brand_name}
           />
         )}
