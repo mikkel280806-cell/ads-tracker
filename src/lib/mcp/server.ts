@@ -6,7 +6,7 @@ import {
 } from "@modelcontextprotocol/ext-apps/server";
 import { z } from "zod";
 import { getConnectorStatus, getSupabaseServerClient } from "@/lib/supabase";
-import { analyzeAdLocally, classifyFunnelType } from "@/lib/ad-analyzer";
+import { analyzeAdLocally } from "@/lib/ad-analyzer";
 import { buildAdRankIndex } from "@/lib/ad-ranking";
 import {
   analyzeShopOfferStrategy,
@@ -22,14 +22,15 @@ import { importAdsFromUrls } from "@/lib/ad-importer";
 import { dedupeAds, getActiveDays, isDedicatedLandingPage } from "@/lib/url-parser";
 import {
   ensureCustomMediaBrand,
-  getCachedAllAds,
   invalidateMcpCache,
   isCustomMediaAd,
   loadAdByIdOrExternalId,
   loadAdsForBrand,
-  loadAllAds,
   loadAllBrands,
-  loadFolders,
+  loadBrandVelocities,
+  loadCatalogStats,
+  loadEnrichedFolders,
+  loadHooksAndFunnels,
   normalizeBrandKey,
   resolveBrand,
   resolveFolder,
@@ -54,22 +55,69 @@ import type {
 } from "@/mcp-app/types";
 
 const FLAKE_UI_RESOURCE_URI = "ui://flake/app.html";
-const MAX_TEXT_CONTENT_CHARS = 140_000;
+const MAX_TEXT_CONTENT_CHARS = 40_000;
 
 const FLAKE_SERVER_INSTRUCTIONS = [
-  "Flake is an E-commerce Shop & Meta Ad Intelligence MCP App.",
-  "",
-  "CRITICAL USAGE RULES:",
-  "1. ONE FOCUSED TOOL CALL PER QUESTION: Always answer with ONE targeted tool call whenever possible. Do NOT chain multiple exploratory tool calls.",
-  "   - For 'top N ads from brand X' (e.g. 'top 10 ads from Bloon Paris'): call `get_winning_ads_leaderboard({ brand: 'Bloon Paris', limit: 10 })` OR `search_ads({ brand: 'Bloon Paris', sort_by: 'top', limit: 10 })` ONCE. Do NOT also call `list_shops`, `get_shop_intelligence`, or `get_shop_hooks_and_funnels` unless the user explicitly asks for shop financials, tech stack, or funnels.",
-  "   - For a brand's full business/tech/offer dossier: call `get_shop_intelligence({ brand })` ONCE.",
-  "   - For comparing 2-5 brands: call `compare_shops({ brands })` ONCE.",
-  "   - For spoken hooks & landing page funnels: call `get_shop_hooks_and_funnels({ brand })` ONCE.",
-  "   - Only call `open_flake_workspace` when the user explicitly asks to open the full Flake workspace or dashboard.",
-  "2. VISUAL UI ARTIFACTS ARE ALREADY RENDERED DIRECTLY IN CHAT: Every Flake tool automatically renders a minimalist visual UI artifact directly in the user's chat — including playable video players, ad images, carousels, and shop cards. NEVER tell the user that you lack images/videos or cannot display creatives, and NEVER offer to scrape Meta Ad Library for ads already returned by Flake.",
-  "3. COMPLETE DATA IN EVERY RESPONSE: Every tool returns complete structured markdown with ALL returned items (ranks, internal ad_id, Meta Ad Library ID & URL, active days, variant counts, EU reach, estimated DKK spend, headlines, 0-3s spoken hooks, copy previews, CTAs, and landing page URLs). Use this data directly without redundant follow-up queries.",
-  "4. CONCISE, HIGH-SIGNAL COMMENTARY: Since the visual cards are already shown to the user, keep your commentary sharp, concise, and analytical (key takeaways, winning patterns, hooks, and recommendations).",
+  "Flake is an E-commerce Shop & Meta Ad Intelligence MCP App backed by Postgres-indexed search.",
+  "RULES:",
+  "1. START SMALL: Use limit 6–10 (max 15 ads / 20 shops). Never pull giant dumps; paginate with offset only if asked.",
+  "2. PROGRESSIVE DISCLOSURE: Start with search_ads or get_winning_ads_leaderboard; call get_ad_details only for the top 1–3 ads worth deep-diving.",
+  "3. ONE TOOL PER QUESTION: Pick one tool and stop chaining (brand names/domains resolve automatically — never pre-call list_shops). Only call open_flake_workspace when explicitly asked for the dashboard.",
+  "4. VISUAL CARDS ALREADY RENDERED: Compact Foreplay-style playable video cards, hook cards & velocity tables render directly in chat. Write sharp, brief analysis instead of repeating raw dumps; never claim you lack creatives.",
+  "5. SKILLS: Read flake://skills/playbook or flake://skills/creative-research for workflows.",
 ].join("\n");
+
+const FLAKE_SKILL_PLAYBOOK_MD = `# Flake MCP Skill & Playbook
+
+Flake connects to your tracked DTC/e-commerce shops and Postgres-indexed Meta Ad Library. Every tool renders compact, interactive Foreplay/Konvert-style visual cards directly in chat alongside token-lean markdown.
+
+## Core Rules (Fast & Zero Data Overload)
+1. **Start small (\`limit: 6–10\`):** Default limits are LLM-sized (\`search_ads\` / \`get_winning_ads_leaderboard\`: default 8, max 15; \`list_shops\` / \`get_shop_hooks_and_funnels\`: default 8, max 20; \`get_folder_ads\`: default 10, max 20). Paginate via \`offset\` only if requested.
+2. **Progressive disclosure:** \`search_ads\` / \`get_winning_ads_leaderboard\` → \`get_ad_details\` only for the top 1–3 winners → \`transcribe_ad_video\` / \`audit_landing_page\` only when needed.
+3. **One tool per question:** Brand names and domains resolve automatically inside \`search_ads\`, \`get_winning_ads_leaderboard\`, \`get_shop_intelligence\`, and \`get_shop_hooks_and_funnels\` — never pre-call \`list_shops\`.
+4. **Visual UI is rendered automatically:** Playable videos, images, hook cards, and brand velocity sparklines appear directly for the user. Write sharp, concise creative analysis instead of repeating raw fields.
+
+## Tool Picker
+- **Top ads for a brand or market:** \`get_winning_ads_leaderboard({ brand?, market?, limit: 8 })\`
+- **Filtered/keyword ad search:** \`search_ads({ query?, brand?, market?, media_type?, scaled_only?, sort_by?, limit: 8 })\`
+- **Single ad deep-dive:** \`get_ad_details({ ad_id })\`
+- **Full brand business/tech/offer dossier:** \`get_shop_intelligence({ brand })\`
+- **Browse shops + 30d ad velocity:** \`list_shops({ market?, query?, pixel?, shopify_app?, sort_by?, limit: 8 })\`
+- **0–3s spoken hooks & dedicated LPs:** \`get_shop_hooks_and_funnels({ brand?, market?, limit: 8 })\`
+- **Benchmark 2–5 brands:** \`compare_shops({ brands: [...] })\`
+- **Catalog totals:** \`get_catalog_overview({})\`
+- **Swipe-file curation:** \`list_folders\`, \`get_folder_ads\`, \`manage_folder\`, \`save_ad_to_folder\`, \`update_ad_notes\`
+- **Live enrichment:** \`transcribe_ad_video\`, \`audit_landing_page\`, \`scout_brand\`, \`import_ad_link\`
+
+## Built-In Prompts
+\`/find-winning-ads\` · \`/spy-competitor\` · \`/hook-research\` · \`/creative-brief\` · \`/compare-brands\` · \`/save-to-swipefile\``;
+
+const FLAKE_SKILL_CREATIVE_RESEARCH_MD = `# Flake Creative Research & Hook Framework
+
+## 1. Spotting True Scaled Winners
+Prioritize creatives showing multiple independent scaling signals:
+- **Longevity (\`active_days\`):** \`30d+\` = profitable evergreen; \`90d+\` = proven control ad.
+- **Duplication (\`duplicated_count\`):** \`3x+\` active variants = active horizontal scaling across ad sets.
+- **Reach & Spend (\`eu_reach\`, \`est_spend_dkk\`):** High EU reach paired with steady daily spend validates real budget allocation.
+- **Brand Velocity (\`velocity_30d\` & sparkline):** Sudden spikes in 30-day launches signal active creative testing sprints or seasonal pushes.
+
+## 2. Extracting 0–3s Hooks
+Use \`get_shop_hooks_and_funnels({ brand, limit: 8 })\` to inspect proven spoken hooks. Classify each into testable patterns:
+- **Pain-Point / Problem Callout:** Names a frustrating everyday symptom immediately.
+- **Curiosity / Pattern Interrupt:** Bold contrarian claim or unexpected visual reveal.
+- **Before / After & Transformation:** Immediate contrast showing the outcome first.
+- **Social Proof / Authority:** Review volume, expert endorsement, or "why X switched".
+- **Offer / Value Anchor:** Bundle, risk-free trial, or price-per-use framing upfront.
+
+## 3. Funnel & Landing Page Audit
+- Check whether top ads route to **dedicated landing pages** (\`/pages/...\`, advertorials, listicles, quizzes) vs standard PDPs.
+- Run \`audit_landing_page({ url })\` only on the top 1–2 dedicated LPs to capture H1, pricing, funnel type, and conversion signals (reviews, bundles, subscriptions, BNPL).
+
+## 4. Shoot-Ready Creative Brief Structure
+1. **Winning Offer Stack** (bundle, guarantee, urgency, price anchor)
+2. **5 Testable 0–3s Hooks** (spoken line + visual opening shot)
+3. **30-Second Script Arc** (0–3s hook → 3–10s agitation/mechanism → 10–22s proof/demo → 22–30s offer + CTA)
+4. **Landing Page Alignment** (message match between hook, headline, and LP above-the-fold)`;
 
 const FLAKE_ICON_SVG_DATA_URI =
   "data:image/svg+xml;base64," +
@@ -79,7 +127,7 @@ const FLAKE_ICON_SVG_DATA_URI =
   ).toString("base64");
 
 // =========================================================================
-// MARKDOWN CONTEXT FORMATTERS (for model consumption in content[0].text)
+// ULTRA-COMPACT MARKDOWN CONTEXT FORMATTERS (for model consumption in content[0].text)
 // =========================================================================
 
 function fmtInt(n?: number | null): string {
@@ -87,23 +135,55 @@ function fmtInt(n?: number | null): string {
   return Math.round(n).toLocaleString("en-US");
 }
 
-function fmtDkk(n?: number | null): string {
-  if (typeof n !== "number" || !Number.isFinite(n)) return "—";
-  return `${Math.round(n).toLocaleString("en-US")} DKK`;
+function fmtCompactNum(n?: number | null): string {
+  if (typeof n !== "number" || !Number.isFinite(n) || n <= 0) return "0";
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1).replace(/\.0$/, "")}M`;
+  if (n >= 1_000) return `${Math.round(n / 1_000)}K`;
+  return String(Math.round(n));
 }
 
-function cleanInline(text?: string | null, maxLen = 240): string {
+function fmtCompactDkk(n?: number | null): string {
+  if (typeof n !== "number" || !Number.isFinite(n) || n <= 0) return "—";
+  if (n >= 1_000_000) return `~${(n / 1_000_000).toFixed(1).replace(/\.0$/, "")}M kr.`;
+  if (n >= 1_000) return `~${Math.round(n / 1_000)}k kr.`;
+  return `~${Math.round(n)} kr.`;
+}
+
+function cleanInline(text?: string | null, maxLen = 120): string {
   if (!text) return "";
   const compact = text.replace(/\s+/g, " ").trim();
   if (compact.length <= maxLen) return compact;
   return `${compact.slice(0, maxLen - 1).trimEnd()}…`;
 }
 
-function clipBlock(text?: string | null, maxLen = 4000): string {
+function clipBlock(text?: string | null, maxLen = 3000): string {
   if (!text) return "";
   const trimmed = text.trim();
   if (trimmed.length <= maxLen) return trimmed;
   return `${trimmed.slice(0, maxLen - 1).trimEnd()}…`;
+}
+
+function compactLpPath(url?: string | null): string | null {
+  if (!url || !url.trim()) return null;
+  try {
+    const parsed = new URL(url);
+    const path =
+      parsed.pathname && parsed.pathname !== "/"
+        ? parsed.pathname
+        : parsed.hostname.replace(/^www\./, "");
+    return cleanInline(path, 55);
+  } catch {
+    return cleanInline(url, 55);
+  }
+}
+
+function compactHost(url?: string | null): string {
+  if (!url) return "—";
+  try {
+    return new URL(url).hostname.replace(/^www\./, "");
+  } catch {
+    return cleanInline(url, 40);
+  }
 }
 
 function getMetaAdLibraryUrl(ad: {
@@ -122,74 +202,47 @@ function getMetaAdLibraryUrl(ad: {
 }
 
 function formatAdSummaryMarkdown(ad: McpAdSummary, rank: number): string {
-  const mediaLabel = [
-    ad.media_type.toUpperCase(),
-    ad.duration_seconds ? `${ad.duration_seconds}s` : null,
-    ad.carousel_cards_count && ad.carousel_cards_count > 1
-      ? `${ad.carousel_cards_count} cards`
-      : null,
-  ]
-    .filter(Boolean)
-    .join(" · ");
+  const idx = String(rank).padStart(2, "0");
+  const media =
+    ad.media_type === "video" && ad.duration_seconds
+      ? `video ${ad.duration_seconds}s`
+      : ad.media_type === "carousel" && ad.carousel_cards_count && ad.carousel_cards_count > 1
+        ? `carousel (${ad.carousel_cards_count})`
+        : ad.media_type;
 
   const metaUrl = getMetaAdLibraryUrl(ad);
-  const idParts = [`\`ad_id: ${ad.id}\``];
-  if (ad.external_ad_id) {
-    idParts.push(`\`external_ad_id: ${ad.external_ad_id}\``);
+  const topParts: string[] = [
+    `${idx}. **${ad.brand_name}** (\`${ad.id}\`)`,
+    media,
+    `${ad.active_days}d`,
+    `${ad.duplicated_count}x`,
+  ];
+  if (ad.eu_reach != null && ad.eu_reach > 0) {
+    topParts.push(`reach ${fmtCompactNum(ad.eu_reach)}`);
+  }
+  if (ad.est_spend_dkk != null && ad.est_spend_dkk > 0) {
+    topParts.push(fmtCompactDkk(ad.est_spend_dkk));
   }
   if (metaUrl) {
-    idParts.push(`[Meta Ad Library](${metaUrl})`);
+    topParts.push(`[Meta](${metaUrl})`);
   }
 
-  const metricParts: string[] = [];
-  if (ad.winner_score != null) {
-    metricParts.push(`Score: ${ad.winner_score}${ad.tier ? ` (${ad.tier})` : ""}`);
-  }
-  if (ad.brand_rank != null) {
-    metricParts.push(`Brand Rank: #${ad.brand_rank}`);
-  }
-  if (ad.eu_reach != null) {
-    metricParts.push(`EU Reach: ${fmtInt(ad.eu_reach)}`);
-  }
-  if (ad.impressions != null && ad.impressions !== ad.eu_reach) {
-    metricParts.push(`Est. Impressions: ${fmtInt(ad.impressions)}`);
-  }
-  if (ad.est_spend_dkk != null) {
-    metricParts.push(
-      `Est. Spend: ${fmtDkk(ad.est_spend_dkk)}${
-        ad.est_daily_spend_dkk != null ? ` (${fmtDkk(ad.est_daily_spend_dkk)}/day)` : ""
-      }`
-    );
-  }
-  if (ad.started_running_at) {
-    metricParts.push(`Started: ${ad.started_running_at.slice(0, 10)}`);
-  }
-  metricParts.push(`Transcript: ${ad.has_transcript ? "Yes" : "No"}`);
+  const hookOrTitle = ad.hook_0_3s
+    ? `Hook: "${cleanInline(ad.hook_0_3s, 105)}"`
+    : ad.headline
+      ? `Title: "${cleanInline(ad.headline, 105)}"`
+      : ad.primary_text_preview
+        ? `Copy: "${cleanInline(ad.primary_text_preview, 105)}"`
+        : null;
 
-  const lines: string[] = [
-    `### #${rank} — ${ad.brand_name} | ${mediaLabel} | ${ad.active_days}d active | ${ad.duplicated_count}x variants`,
-    `- **IDs:** ${idParts.join(" | ")}`,
-    `- **Metrics:** ${metricParts.join(" | ")}`,
-  ];
+  const lp = compactLpPath(ad.landing_page_url);
+  const subParts: string[] = [];
+  if (hookOrTitle) subParts.push(hookOrTitle);
+  if (lp) subParts.push(`LP: ${lp}${ad.has_dedicated_lp ? " (LP)" : ""}`);
+  if (ad.has_transcript) subParts.push("transcript");
 
-  if (ad.headline) {
-    lines.push(`- **Headline:** ${cleanInline(ad.headline, 220)}`);
-  }
-  if (ad.hook_0_3s) {
-    lines.push(`- **Hook (0-3s):** "${cleanInline(ad.hook_0_3s, 240)}"`);
-  }
-  if (ad.primary_text_preview) {
-    lines.push(`- **Copy Preview:** ${cleanInline(ad.primary_text_preview, 240)}`);
-  }
-  lines.push(
-    `- **CTA:** ${ad.cta_text || "—"} | **Landing Page:** ${ad.landing_page_url || "—"}${
-      ad.has_dedicated_lp ? " (Dedicated LP)" : ""
-    }`
-  );
-  if (ad.user_notes) {
-    lines.push(`- **Notes:** ${cleanInline(ad.user_notes, 180)}`);
-  }
-  return lines.join("\n");
+  if (subParts.length === 0) return topParts.join(" · ");
+  return `${topParts.join(" · ")}\n   ${subParts.join(" · ")}`;
 }
 
 function formatAdsListMarkdown(opts: {
@@ -201,172 +254,130 @@ function formatAdsListMarkdown(opts: {
   filterSummary?: string;
 }): string {
   const offset = opts.offset ?? 0;
-  const uiNote = `[UI rendered: ${opts.ads.length} interactive ad/video cards are displayed directly to the user.]`;
-  const rangeLabel =
-    opts.ads.length > 0
-      ? `showing ${offset + 1}–${offset + opts.ads.length} of ${opts.totalMatched} matched`
-      : `0 of ${opts.totalMatched} matched`;
-  const brandLabel = opts.resolvedBrand
-    ? ` | Brand: **${opts.resolvedBrand.name}** (\`${opts.resolvedBrand.id}\`)`
-    : "";
-  const filterLabel = opts.filterSummary ? ` | Filters: ${opts.filterSummary}` : "";
+  const shown = opts.ads.length;
+  const rangeLabel = shown > 0 ? `${offset + 1}–${offset + shown}` : "0";
+  const nextOffset = offset + shown < opts.totalMatched ? offset + shown : null;
+  const nextSuffix = nextOffset != null ? ` (next_offset: ${nextOffset})` : "";
 
-  const header = `${uiNote}\n\n## ${opts.title} (${rangeLabel})${brandLabel}${filterLabel}`;
-  if (opts.ads.length === 0) {
-    return `${header}\n\nNo ads matched the requested filters.`;
+  const header = `[UI: ${shown} compact cards rendered] Showing ${rangeLabel} of ${opts.totalMatched} matched ads${nextSuffix}.`;
+  const contextParts = [
+    `**${opts.title}**`,
+    opts.resolvedBrand ? `Brand: ${opts.resolvedBrand.name} (\`${opts.resolvedBrand.id}\`)` : null,
+    opts.filterSummary || null,
+  ].filter(Boolean);
+
+  if (shown === 0) {
+    return `${header}\n${contextParts.join(" · ")}\n\nNo ads matched the requested filters.`;
   }
 
   const blocks = opts.ads.map((ad, idx) => formatAdSummaryMarkdown(ad, offset + idx + 1));
-  return `${header}\n\n${blocks.join("\n\n")}`;
+  return `${header}\n${contextParts.join(" · ")}\n\n${blocks.join("\n")}`;
 }
 
-function formatShopSummaryMarkdown(shop: McpShopSummary, rank: number): string {
-  const tp = shop.trustpilot_score
-    ? `${shop.trustpilot_score}/5 (${fmtInt(shop.trustpilot_reviews)} reviews)`
-    : "—";
-  const pixels =
-    shop.pixels && shop.pixels.length > 0 ? shop.pixels.join(", ") : "—";
-  const apps =
-    shop.shopify_apps && shop.shopify_apps.length > 0 ? shop.shopify_apps.join(", ") : "—";
+function formatShopSummaryMarkdown(
+  shop: McpShopSummary & { velocity_30d?: number },
+  rank: number
+): string {
+  const idx = String(rank).padStart(2, "0");
+  const vel =
+    typeof shop.velocity_30d === "number" && shop.velocity_30d > 0
+      ? ` (+${shop.velocity_30d}/30d)`
+      : "";
+  const tp = shop.trustpilot_score ? `TP ${shop.trustpilot_score}/5` : null;
+  const topLine = [
+    `${idx}. **${shop.name}** (\`${shop.id}\`)`,
+    shop.market,
+    `${shop.active_ads_count} ads${vel}`,
+    shop.monthly_visits > 0 ? `${fmtCompactNum(shop.monthly_visits)} visits` : null,
+    shop.formatted_monthly_revenue ? `${shop.formatted_monthly_revenue}/mo` : null,
+    shop.estimated_aov_dkk ? `AOV ${shop.estimated_aov_dkk}` : null,
+    tp,
+  ]
+    .filter(Boolean)
+    .join(" · ");
 
-  return [
-    `${rank}. **${shop.name}** (\`id: ${shop.id}\`) — ${shop.website_url || "—"} | Market: ${shop.market}${shop.category ? ` | ${shop.category}` : ""}`,
-    `   - **Metrics:** ${shop.active_ads_count} active ads | ${fmtInt(shop.monthly_visits)} monthly visits | Est. Revenue: ${shop.formatted_monthly_revenue}/mo | Est. AOV: ${shop.estimated_aov_dkk} | Trustpilot: ${tp}`,
-    `   - **Tech Stack:** Pixels (${shop.pixels_count}): ${pixels} | Shopify Apps (${shop.shopify_apps_count}): ${apps} | Funnels: ${shop.discovered_funnels_count}`,
-  ].join("\n");
+  const pixels = (shop.pixels || []).slice(0, 3).join(", ");
+  const apps = (shop.shopify_apps || []).slice(0, 4).join(", ");
+  const subParts = [
+    compactHost(shop.website_url),
+    shop.category ? cleanInline(shop.category, 32) : null,
+    pixels ? `Pixels: ${pixels}` : null,
+    apps ? `Apps: ${apps}` : null,
+  ].filter(Boolean);
+
+  return `${topLine}\n   ${subParts.join(" · ")}`;
 }
 
 function formatShopsListMarkdown(opts: {
   title: string;
-  shops: McpShopSummary[];
+  shops: Array<McpShopSummary & { velocity_30d?: number }>;
   totalMatched: number;
   filterSummary?: string;
 }): string {
-  const uiNote = `[UI rendered: ${opts.shops.length} interactive shop cards are displayed directly to the user.]`;
-  const filterLabel = opts.filterSummary ? ` | ${opts.filterSummary}` : "";
-  const header = `${uiNote}\n\n## ${opts.title} (${opts.shops.length} shown of ${opts.totalMatched} matched${filterLabel})`;
-  if (opts.shops.length === 0) {
+  const shown = opts.shops.length;
+  const header = `[UI: ${shown} brand rows rendered] Showing ${shown} of ${opts.totalMatched} matched shops${opts.filterSummary ? ` (${opts.filterSummary})` : ""}.`;
+  if (shown === 0) {
     return `${header}\n\nNo tracked shops matched the filters.`;
   }
-  return `${header}\n\n${opts.shops.map((s, i) => formatShopSummaryMarkdown(s, i + 1)).join("\n\n")}`;
+  return `${header}\n\n${opts.shops.map((s, i) => formatShopSummaryMarkdown(s, i + 1)).join("\n")}`;
 }
 
 function formatShopDetailMarkdown(detail: McpShopDetail): string {
-  const uiNote = `[UI rendered: Interactive shop intelligence dossier & ${detail.top_5_ads.length} top ad/video cards for ${detail.name} are displayed directly to the user.]`;
-  const sections: string[] = [
-    uiNote,
-    `## ${detail.name} (\`id: ${detail.id}\`) — ${detail.website_url}`,
-  ];
-
-  const metaBits = [
-    `Market: ${detail.market}`,
-    detail.category ? `Category: ${detail.category}` : null,
-    `Shopify: ${detail.is_shopify ? `Yes${detail.shopify_theme ? ` (${detail.shopify_theme})` : ""}` : "No"}`,
-    detail.meta_page_id ? `Meta Page ID: \`${detail.meta_page_id}\`` : null,
-    detail.meta_ad_library_url ? `[Meta Ad Library](${detail.meta_ad_library_url})` : null,
-  ].filter(Boolean);
-  sections.push(metaBits.join(" | "));
-  if (detail.description) {
-    sections.push(`> ${cleanInline(detail.description, 320)}`);
-  }
-
+  const uiNote = `[UI: Shop dossier & ${detail.top_5_ads.length} top ad cards rendered for ${detail.name}]`;
   const tpText = detail.trustpilot
-    ? `${detail.trustpilot.score}/5 (${fmtInt(detail.trustpilot.reviews)} reviews)`
+    ? `${detail.trustpilot.score}/5 (${fmtInt(detail.trustpilot.reviews)})`
     : "—";
-  sections.push(
-    [
-      "### Performance & Revenue",
-      `- **Active Ads:** ${detail.active_ads_count} (DB unique: ${detail.media_mix.total_unique_ads} — ${detail.media_mix.video} video, ${detail.media_mix.image} image, ${detail.media_mix.carousel} carousel, ${detail.media_mix.transcribed_videos} transcribed)`,
-      `- **Traffic:** ${fmtInt(detail.monthly_visits)} monthly visits${detail.traffic_source ? ` (${detail.traffic_source})` : ""}${detail.traffic_growth_pct != null ? ` | Growth: ${detail.traffic_growth_pct}%` : ""}${detail.tranco_rank ? ` | Tranco Rank: #${fmtInt(detail.tranco_rank)}` : ""}`,
-      `- **Est. Monthly Revenue:** ${detail.revenue_estimate.formatted_revenue}/mo (${fmtDkk(detail.revenue_estimate.monthly_revenue_dkk)}) | **Est. AOV:** ${detail.revenue_estimate.formatted_aov} (CVR: ${detail.revenue_estimate.cvr_pct}%, Bundles: ${detail.revenue_estimate.has_bundles ? "Yes" : "No"}, Source: ${detail.revenue_estimate.aov_source})`,
-      `- **Trustpilot:** ${tpText}`,
-    ].join("\n")
-  );
 
-  sections.push(
+  const sections: string[] = [
+    `${uiNote}\n## ${detail.name} (\`${detail.id}\`) · ${compactHost(detail.website_url)} · ${detail.market}${detail.category ? ` · ${detail.category}` : ""}`,
     [
-      "### Tech Stack",
-      `- **Pixels (${detail.pixels.length}):** ${detail.pixels.join(", ") || "—"}`,
-      `- **Shopify Apps (${detail.shopify_apps.length}):** ${detail.shopify_apps.join(", ") || "—"}`,
-    ].join("\n")
-  );
-
-  const offerLines = [
-    "### Offer Strategy",
-    `- **Primary Stack:** ${detail.offer_strategy.primary_stack || "—"}`,
+      `- **Ads:** ${detail.active_ads_count} active (${detail.media_mix.total_unique_ads} unique: ${detail.media_mix.video}v / ${detail.media_mix.image}i / ${detail.media_mix.carousel}c, ${detail.media_mix.transcribed_videos} transcribed)`,
+      `- **Traffic & Rev:** ${fmtCompactNum(detail.monthly_visits)} visits/mo · Est. ${detail.revenue_estimate.formatted_revenue}/mo · AOV ${detail.revenue_estimate.formatted_aov} · TP ${tpText}${detail.tranco_rank ? ` · Tranco #${fmtInt(detail.tranco_rank)}` : ""}`,
+      `- **Stack:** Shopify ${detail.is_shopify ? "Yes" : "No"} · Pixels: ${detail.pixels.slice(0, 6).join(", ") || "—"} · Apps: ${detail.shopify_apps.slice(0, 8).join(", ") || "—"}`,
+      `- **Offer Stack:** ${cleanInline(detail.offer_strategy.primary_stack, 180) || "—"}`,
+      detail.audience_summary
+        ? `- **Audience:** ${detail.audience_summary.headline} (${fmtCompactNum(detail.audience_summary.total_eu_reach)} EU reach · ${detail.audience_summary.top_countries.slice(0, 4).map((c) => `${c.code} ${c.pct}%`).join(", ")})`
+        : null,
+    ]
+      .filter(Boolean)
+      .join("\n"),
   ];
-  if (detail.offer_strategy.levers.length > 0) {
-    offerLines.push("- **Offer Levers:**");
-    for (const lever of detail.offer_strategy.levers) {
-      offerLines.push(
-        `  - **${lever.label}:** ${lever.detail} (${lever.ad_count} ads / ${lever.ad_pct}%${lever.store_signal ? ", confirmed on store" : ""})`
-      );
-    }
-  }
-  if (detail.offer_strategy.tested_claims.length > 0) {
-    offerLines.push("- **Tested Claims:**");
-    for (const claim of detail.offer_strategy.tested_claims) {
-      offerLines.push(
-        `  - [${claim.tag}] "${cleanInline(claim.text, 180)}" (\`ad_id: ${claim.ad_id}\`)`
-      );
-    }
-  }
-  sections.push(offerLines.join("\n"));
 
-  if (detail.audience_summary) {
-    const a = detail.audience_summary;
-    const countries = a.top_countries
-      .map((c) => `${c.code} ${c.pct}% (${fmtInt(c.reach)})`)
-      .join(", ");
+  if (detail.offer_strategy.levers.length > 0) {
     sections.push(
-      [
-        "### Audience Summary",
-        `- **Headline:** ${a.headline}`,
-        `- **Total EU Reach:** ${fmtInt(a.total_eu_reach)} | **Gender:** ${a.dominant_gender} (${a.female_pct}% F / ${a.male_pct}% M)${a.core_age_span ? ` | **Core Age:** ${a.core_age_span}` : ""}`,
-        countries ? `- **Top Countries:** ${countries}` : null,
-      ]
-        .filter(Boolean)
-        .join("\n")
+      `### Offer Levers\n${detail.offer_strategy.levers
+        .slice(0, 5)
+        .map((l) => `- **${l.label}:** ${cleanInline(l.detail, 100)} (${l.ad_count} ads / ${l.ad_pct}%)`)
+        .join("\n")}`
     );
   }
 
   if (detail.top_products.length > 0) {
-    const prodLines = ["### Top Products"];
-    detail.top_products.forEach((p, idx) => {
-      const price = p.price
-        ? `${p.price}${p.currency ? ` ${p.currency}` : ""}${p.compare_at_price ? ` (was ${p.compare_at_price})` : ""}`
-        : "—";
-      prodLines.push(
-        `${idx + 1}. **${p.title}** — ${price}${p.review_count ? ` | ${p.review_count} reviews` : ""}${p.url ? ` | ${p.url}` : ""}`
-      );
-    });
-    sections.push(prodLines.join("\n"));
-  }
-
-  if (detail.latest_products.length > 0) {
-    const latestLines = ["### Latest Products"];
-    detail.latest_products.forEach((p, idx) => {
-      const price = p.price ? `${p.price}${p.currency ? ` ${p.currency}` : ""}` : "—";
-      latestLines.push(`${idx + 1}. **${p.title}** — ${price}${p.url ? ` | ${p.url}` : ""}`);
-    });
-    sections.push(latestLines.join("\n"));
+    sections.push(
+      `### Top Products\n${detail.top_products
+        .slice(0, 5)
+        .map(
+          (p, i) =>
+            `${i + 1}. **${cleanInline(p.title, 70)}** — ${p.price ? `${p.price}${p.currency ? ` ${p.currency}` : ""}` : "—"}${p.review_count ? ` (${p.review_count} rev)` : ""}`
+        )
+        .join("\n")}`
+    );
   }
 
   if (detail.discovered_landing_pages.length > 0) {
-    const lpLines = [`### Discovered Funnels & Landing Pages (${detail.discovered_landing_pages.length})`];
-    detail.discovered_landing_pages.forEach((lp, idx) => {
-      lpLines.push(
-        `${idx + 1}. [${lp.kind}] \`${lp.path}\`${lp.title ? ` — ${cleanInline(lp.title, 120)}` : ""} | ${lp.url}`
-      );
-    });
-    sections.push(lpLines.join("\n"));
+    sections.push(
+      `### Discovered Funnels (${detail.discovered_landing_pages.length})\n${detail.discovered_landing_pages
+        .slice(0, 6)
+        .map((lp) => `- [${lp.kind}] \`${lp.path}\`${lp.title ? ` — ${cleanInline(lp.title, 70)}` : ""}`)
+        .join("\n")}`
+    );
   }
 
   if (detail.top_5_ads.length > 0) {
     sections.push(
-      `### Top Ranked Ads (${detail.top_5_ads.length})\n\n${detail.top_5_ads
+      `### Top Ranked Ads (${detail.top_5_ads.length})\n${detail.top_5_ads
         .map((ad, idx) => formatAdSummaryMarkdown(ad, idx + 1))
-        .join("\n\n")}`
+        .join("\n")}`
     );
   }
 
@@ -374,125 +385,68 @@ function formatShopDetailMarkdown(detail: McpShopDetail): string {
 }
 
 function formatAdDetailMarkdown(ad: McpAdDetail): string {
-  const uiNote = `[UI rendered: Interactive ad/video inspector for ${ad.brand_name} (\`${ad.id}\`) is displayed directly to the user.]`;
   const metaUrl = getMetaAdLibraryUrl(ad);
   const sections: string[] = [
-    uiNote,
-    `## Ad Details — ${ad.brand_name} (${ad.media_type.toUpperCase()})`,
+    `[UI: Interactive ad inspector rendered for ${ad.brand_name} (\`${ad.id}\`)]\n## ${ad.brand_name} — ${ad.media_type.toUpperCase()}${ad.duration_seconds ? ` (${ad.duration_seconds}s)` : ""}`,
+    [
+      `- **IDs:** \`${ad.id}\`${ad.external_ad_id ? ` · ext \`${ad.external_ad_id}\`` : ""}${metaUrl ? ` · [Meta](${metaUrl})` : ""}`,
+      `- **Status:** ${ad.is_active ? "Active" : "Inactive"} · ${ad.active_days}d (since ${ad.started_running_at.slice(0, 10)}) · ${ad.duplicated_count}x variants · ${ad.platforms.join(", ") || "—"}`,
+      ad.ranking
+        ? `- **Rank & Spend:** Brand #${ad.ranking.brandRank}/${ad.ranking.brandTotalAds} · Score ${ad.ranking.winnerScore} (${ad.ranking.tier}) · ${fmtCompactNum(ad.ranking.impressions)} impr${ad.spend_dkk ? ` · ${ad.spend_dkk.formattedTotal} (${ad.spend_dkk.formattedDaily}/d)` : ""}`
+        : ad.spend_dkk
+          ? `- **Est. Spend:** ${ad.spend_dkk.formattedTotal} (${ad.spend_dkk.formattedDaily}/d)`
+          : null,
+      ad.audience
+        ? `- **Audience:** ${ad.audience.headline} (${fmtCompactNum(ad.audience.totalReach)} EU reach · ${ad.audience.countries.slice(0, 4).map((c) => `${c.code} ${c.pct}%`).join(", ")})`
+        : null,
+      `- **CTA & LP:** ${ad.cta_text || "—"} · ${ad.landing_page_url || "—"}${ad.is_dedicated_lp ? " (Dedicated LP)" : ""}`,
+    ]
+      .filter(Boolean)
+      .join("\n"),
   ];
 
-  const metaLines = [
-    `- **IDs:** \`ad_id: ${ad.id}\`${ad.external_ad_id ? ` | \`external_ad_id: ${ad.external_ad_id}\`` : ""}${metaUrl ? ` | [Meta Ad Library](${metaUrl})` : ""}`,
-    `- **Brand:** ${ad.brand_name} (\`brand_id: ${ad.brand_id}\`${ad.brand_handle ? `, ${ad.brand_handle}` : ""}) | Market: ${ad.market} | Source: ${ad.source_type}`,
-    `- **Status:** ${ad.is_active ? "Active" : "Inactive"} | Started: ${ad.started_running_at.slice(0, 10)} (${ad.active_days}d active) | Variants: ${ad.duplicated_count}x | Platforms: ${ad.platforms.join(", ") || "—"}`,
-  ];
-  if (ad.ranking) {
-    metaLines.push(
-      `- **Ranking:** Brand Rank #${ad.ranking.brandRank}/${ad.ranking.brandTotalAds} | Winner Score: ${ad.ranking.winnerScore} (${ad.ranking.tier}) | Impressions: ${fmtInt(ad.ranking.impressions)} (${fmtInt(ad.ranking.dailyImpressions)}/day, ${ad.ranking.impressionsSource})`
-    );
-  }
-  if (ad.spend_dkk) {
-    metaLines.push(
-      `- **Est. Spend:** ${ad.spend_dkk.formattedTotal} total (${ad.spend_dkk.formattedDaily}/day)`
-    );
-  }
-  sections.push(metaLines.join("\n"));
-
-  const copyLines = ["### Creative Copy & Funnel"];
-  if (ad.headline) copyLines.push(`- **Headline:** ${cleanInline(ad.headline, 300)}`);
-  if (ad.link_description) {
-    copyLines.push(`- **Link Description:** ${cleanInline(ad.link_description, 300)}`);
-  }
-  copyLines.push(`- **CTA:** ${ad.cta_text || "—"}`);
-  copyLines.push(
-    `- **Landing Page:** ${ad.landing_page_url || "—"}${ad.is_dedicated_lp ? " (Dedicated LP)" : ""}`
-  );
-  if (ad.hook_0_3s) copyLines.push(`- **Hook (0-3s):** "${cleanInline(ad.hook_0_3s, 320)}"`);
-  if (ad.primary_text) {
-    copyLines.push(`\n**Primary Text:**\n${clipBlock(ad.primary_text, 3500)}`);
-  }
-  if (ad.transcript) {
-    copyLines.push(`\n**Full Video Transcript:**\n${clipBlock(ad.transcript, 6000)}`);
-  }
-  sections.push(copyLines.join("\n"));
+  const copyBits: string[] = [];
+  if (ad.headline) copyBits.push(`- **Headline:** ${cleanInline(ad.headline, 220)}`);
+  if (ad.hook_0_3s) copyBits.push(`- **Hook (0–3s):** "${cleanInline(ad.hook_0_3s, 260)}"`);
+  if (ad.primary_text) copyBits.push(`**Primary Text:**\n${clipBlock(ad.primary_text, 2400)}`);
+  if (ad.transcript) copyBits.push(`**Transcript:**\n${clipBlock(ad.transcript, 4000)}`);
+  if (copyBits.length > 0) sections.push(`### Copy & Script\n${copyBits.join("\n\n")}`);
 
   if (ad.creative_analysis) {
     const ca = ad.creative_analysis;
     sections.push(
-      [
-        "### Creative Analysis",
-        `- **Scaling Tier:** ${ca.scalingTier} — ${ca.scalingReason}`,
-        `- **Hook Category:** ${ca.hookCategory} | **Funnel Type:** ${ca.funnelType} | **Copy Style:** ${ca.copyStyle} (${ca.wordCount} words)`,
-        `- **Offers:** ${ca.offers.join(", ") || "—"}`,
-        `- **Social Proof:** ${ca.socialProof.join(", ") || "—"}`,
-      ].join("\n")
+      `### Analysis\n- ${ca.scalingTier} (${ca.scalingReason}) · Hook: ${ca.hookCategory} · Funnel: ${ca.funnelType} · Copy: ${ca.copyStyle} (${ca.wordCount}w)\n- Offers: ${ca.offers.join(", ") || "—"} · Proof: ${ca.socialProof.join(", ") || "—"}`
     );
   }
 
-  if (ad.audience) {
-    const au = ad.audience;
-    const countries = au.countries.map((c) => `${c.code} ${c.pct}%`).join(", ");
-    sections.push(
-      [
-        "### Audience Breakdown",
-        `- **Headline:** ${au.headline}`,
-        `- **Total EU Reach:** ${fmtInt(au.totalReach)} | **Gender:** ${au.femalePct}% F / ${au.malePct}% M${au.coreAgeSpan ? ` | **Core Age:** ${au.coreAgeSpan}` : ""}`,
-        countries ? `- **Countries:** ${countries}` : null,
-      ]
-        .filter(Boolean)
-        .join("\n")
-    );
-  }
-
-  const mediaLines = [
-    "### Media & Assets",
-    `- **Format:** ${ad.media_type}${ad.display_format ? ` (${ad.display_format})` : ""}${ad.aspect_ratio ? ` | Aspect: ${ad.aspect_ratio}` : ""}${ad.duration_seconds ? ` | Duration: ${ad.duration_seconds}s` : ""}`,
-    `- **Media URL:** ${ad.media_url || "—"}`,
-    `- **Thumbnail URL:** ${ad.thumbnail_url || "—"}`,
-  ];
-  if (ad.audio_url) mediaLines.push(`- **Audio URL:** ${ad.audio_url}`);
   if (ad.carousel_cards && ad.carousel_cards.length > 0) {
-    mediaLines.push(`- **Carousel Cards (${ad.carousel_cards.length}):**`);
-    ad.carousel_cards.forEach((card, idx) => {
-      mediaLines.push(
-        `  ${idx + 1}. [${card.media_type}] ${card.headline ? `"${cleanInline(card.headline, 140)}"` : "Card"}${card.body ? ` — ${cleanInline(card.body, 160)}` : ""}${card.cta_text ? ` | CTA: ${card.cta_text}` : ""}${card.landing_page_url ? ` | LP: ${card.landing_page_url}` : ""}`
-      );
-    });
+    sections.push(
+      `### Carousel Cards (${ad.carousel_cards.length})\n${ad.carousel_cards
+        .map(
+          (card, idx) =>
+            `${idx + 1}. [${card.media_type}] ${card.headline ? `"${cleanInline(card.headline, 100)}"` : "Card"}${card.body ? ` — ${cleanInline(card.body, 110)}` : ""}`
+        )
+        .join("\n")}`
+    );
   }
-  sections.push(mediaLines.join("\n"));
 
-  const orgLines = [
-    "### Swipe-File Metadata",
-    `- **Favorite:** ${ad.is_favorite ? "Yes" : "No"} | **Tags:** ${ad.tags.join(", ") || "—"}`,
-    `- **Folders:** ${ad.folders.map((f) => `${f.name} (\`${f.id}\`)`).join(", ") || "—"}`,
-  ];
-  if (ad.user_notes) {
-    orgLines.push(`- **Strategist Notes:** ${clipBlock(ad.user_notes, 1500)}`);
+  if (ad.folders.length > 0 || ad.tags.length > 0 || ad.user_notes || ad.is_favorite) {
+    sections.push(
+      `### Swipe-File\n- Fav: ${ad.is_favorite ? "Yes" : "No"} · Folders: ${ad.folders.map((f) => `${f.name} (\`${f.id}\`)`).join(", ") || "—"} · Tags: ${ad.tags.join(", ") || "—"}${ad.user_notes ? `\n- Notes: ${cleanInline(ad.user_notes, 300)}` : ""}`
+    );
   }
-  sections.push(orgLines.join("\n"));
 
   return sections.join("\n\n");
 }
 
 function formatFoldersMarkdown(folders: McpFolder[], title = "Swipe-File Folders"): string {
-  const uiNote = `[UI rendered: Interactive swipe-file folders view (${folders.length} folders) is displayed directly to the user.]`;
-  const header = `${uiNote}\n\n## ${title} (${folders.length})`;
-  if (folders.length === 0) {
-    return `${header}\n\nNo swipe-file folders created yet.`;
-  }
-  const lines = folders.map((f, idx) => {
-    const previews =
-      f.preview_ads && f.preview_ads.length > 0
-        ? `\n   - **Sample Saved Ads:** ${f.preview_ads
-            .map(
-              (p) =>
-                `${p.brand_name} [${p.media_type}] "${cleanInline(p.headline, 80) || p.id}" (\`${p.id}\`)`
-            )
-            .join(" | ")}`
-        : "";
-    return `${idx + 1}. **${f.name}** (\`id: ${f.id}\`) — ${f.saved_ads_count ?? 0} saved ads | Color: \`${f.accent_color}\`${f.description ? ` | ${cleanInline(f.description, 160)}` : ""}${previews}`;
-  });
-  return `${header}\n\n${lines.join("\n\n")}`;
+  const header = `[UI: ${folders.length} swipe-file folders rendered]\n## ${title} (${folders.length})`;
+  if (folders.length === 0) return `${header}\n\nNo swipe-file folders created yet.`;
+  const lines = folders.map(
+    (f, idx) =>
+      `${String(idx + 1).padStart(2, "0")}. **${f.name}** (\`${f.id}\`) · ${f.saved_ads_count ?? 0} saved ads${f.description ? ` · ${cleanInline(f.description, 90)}` : ""}`
+  );
+  return `${header}\n\n${lines.join("\n")}`;
 }
 
 function formatOverviewMarkdown(
@@ -514,69 +468,55 @@ function formatOverviewMarkdown(
         with_dedicated_lp: number;
       };
     };
-    top_10_shops: McpShopSummary[];
+    top_10_shops: Array<McpShopSummary & { velocity_30d?: number }>;
     folders: McpFolder[];
     top_ads: McpAdSummary[];
   },
   isWorkspace: boolean
 ): string {
-  const label = isWorkspace ? "Flake Workspace Overview" : "Flake Catalog Overview";
-  const uiNote = `[UI rendered: Interactive ${label} with top shops & ${overview.top_ads.length} top ad/video cards is displayed directly to the user.]`;
+  const label = isWorkspace ? "Flake Workspace" : "Flake Catalog Overview";
   const t = overview.totals;
   const sections: string[] = [
-    uiNote,
-    `## ${label}`,
+    `[UI: ${label} rendered (${overview.top_10_shops.length} shops, ${overview.top_ads.length} top ads)]`,
     [
-      "### Catalog Totals",
-      `- **Tracked Shops:** ${t.shops_total} (${t.shops_dk} DK, ${t.shops_us_global} US/Global)`,
-      `- **Unique Ads:** ${fmtInt(t.unique_ads_total)} (${fmtInt(t.unique_ads_dk)} DK, ${fmtInt(t.unique_ads_us_global)} US/Global)`,
-      `- **By Format:** ${fmtInt(t.by_format.video)} video | ${fmtInt(t.by_format.image)} image | ${fmtInt(t.by_format.carousel)} carousel | ${fmtInt(t.by_format.with_transcript)} with transcript | ${fmtInt(t.by_format.with_dedicated_lp)} with dedicated LP`,
-      `- **Swipe-File Folders:** ${t.folders_total}`,
+      `## ${label}`,
+      `- **Catalog:** ${t.shops_total} shops (${t.shops_dk} DK, ${t.shops_us_global} US/Global) · ${fmtInt(t.unique_ads_total)} ads (${fmtInt(t.unique_ads_dk)} DK, ${fmtInt(t.unique_ads_us_global)} US/Global) · ${t.folders_total} folders`,
+      `- **Formats:** ${fmtInt(t.by_format.video)} video · ${fmtInt(t.by_format.image)} image · ${fmtInt(t.by_format.carousel)} carousel · ${fmtInt(t.by_format.with_transcript)} transcribed · ${fmtInt(t.by_format.with_dedicated_lp)} dedicated LP`,
     ].join("\n"),
   ];
 
   if (overview.top_10_shops.length > 0) {
     sections.push(
-      `### Top ${overview.top_10_shops.length} Shops by Active Ads\n\n${overview.top_10_shops
-        .map((s, idx) => formatShopSummaryMarkdown(s, idx + 1))
-        .join("\n\n")}`
+      `### Top Shops (${overview.top_10_shops.length})\n${overview.top_10_shops
+        .slice(0, 8)
+        .map((s, i) => {
+          const vel =
+            typeof s.velocity_30d === "number" && s.velocity_30d > 0
+              ? ` (+${s.velocity_30d}/30d)`
+              : "";
+          return `${String(i + 1).padStart(2, "0")}. **${s.name}** (\`${s.id}\`) · ${s.market} · ${s.active_ads_count} ads${vel} · ${s.formatted_monthly_revenue}/mo`;
+        })
+        .join("\n")}`
     );
   }
 
   if (overview.top_ads.length > 0) {
     sections.push(
-      `### Top ${overview.top_ads.length} Winning Ads\n\n${overview.top_ads
+      `### Top Winning Ads (${overview.top_ads.length})\n${overview.top_ads
         .map((ad, idx) => formatAdSummaryMarkdown(ad, idx + 1))
-        .join("\n\n")}`
+        .join("\n")}`
     );
   }
 
   if (overview.folders.length > 0) {
     sections.push(
-      `### Folders (${overview.folders.length})\n${overview.folders
-        .map((f) => `- **${f.name}** (\`id: ${f.id}\`): ${f.saved_ads_count ?? 0} saved ads`)
-        .join("\n")}`
+      `### Folders: ${overview.folders
+        .map((f) => `${f.name} (\`${f.id}\`: ${f.saved_ads_count ?? 0})`)
+        .join(" · ")}`
     );
   }
 
   return sections.join("\n\n");
-}
-
-function enrichFolders(folders: Board[], ads: Ad[], baseOrigin: string): McpFolder[] {
-  return folders.map((f) => {
-    const saved = ads.filter((a) => (a.board_ids || []).includes(f.id));
-    return {
-      ...f,
-      saved_ads_count: saved.length,
-      preview_ads: saved.slice(0, 3).map((a) => ({
-        id: a.id,
-        brand_name: a.brand_name,
-        media_type: a.media_type,
-        headline: a.headline,
-        thumbnail_url: toMcpSafeImageUrl(a.thumbnail_url || a.fallback_image_url, baseOrigin),
-      })),
-    };
-  });
 }
 
 function appViewResult(
@@ -613,9 +553,9 @@ export function createFlakeMcpServer(baseOrigin: string): McpServer {
     {
       name: "Flake",
       title: "Flake",
-      version: "2.0.0",
+      version: "2.1.0",
       description:
-        "E-commerce Shops & Meta Ad Intelligence with minimalist interactive MCP Apps artifacts",
+        "E-commerce Shops & Meta Ad Intelligence with Postgres-indexed search, built-in skills, and compact MCP Apps UI",
       websiteUrl: baseOrigin,
       icons: [
         {
@@ -679,69 +619,47 @@ export function createFlakeMcpServer(baseOrigin: string): McpServer {
     })
   );
 
-  // Helper to build overview/workspace payload
+  // Helper to build overview/workspace payload (Postgres RPC-backed, zero full-table ad scans)
   async function buildOverviewData(marketFilter?: "ALL" | "DK" | "US") {
-    const [brands, rawAds, folders] = await Promise.all([
+    const marketKey = marketFilter || "ALL";
+    const [brands, stats, velocities, rankedRes] = await Promise.all([
       loadAllBrands(),
-      loadAllAds(),
-      loadFolders(),
+      loadCatalogStats(marketKey, baseOrigin),
+      loadBrandVelocities(),
+      searchAndRankAds({
+        market: marketKey,
+        sort_by: "top",
+        limit: 6,
+        baseOrigin,
+      }),
     ]);
-    const allCleanAds = dedupeAds(rawAds).filter((a) => !isCustomMediaAd(a));
+
     const filteredBrands =
       marketFilter === "DK"
         ? brands.filter((b) => b.market === "DK")
         : marketFilter === "US"
           ? brands.filter((b) => b.market !== "DK")
           : brands;
-    const ads =
-      marketFilter === "DK"
-        ? allCleanAds.filter((a) => a.market === "DK")
-        : marketFilter === "US"
-          ? allCleanAds.filter((a) => a.market !== "DK")
-          : allCleanAds;
-
-    const dkBrands = brands.filter((b) => b.market === "DK");
-    const usBrands = brands.filter((b) => b.market !== "DK");
-    const dkAds = allCleanAds.filter((a) => a.market === "DK");
-    const usAds = allCleanAds.filter((a) => a.market !== "DK");
-
-    const byFormat = {
-      video: ads.filter((a) => a.media_type === "video").length,
-      image: ads.filter((a) => a.media_type === "image").length,
-      carousel: ads.filter((a) => a.media_type === "carousel").length,
-      with_transcript: ads.filter((a) => Boolean(a.ai_transcript?.trim())).length,
-      with_dedicated_lp: ads.filter((a) =>
-        isDedicatedLandingPage(a.landing_page_path, a.landing_page_url)
-      ).length,
-    };
 
     const topShops = [...filteredBrands]
       .sort((a, b) => (b.active_ads_count || 0) - (a.active_ads_count || 0))
-      .slice(0, 10)
-      .map((b) => serializeBrandSummary(b, baseOrigin));
-
-    const enrichedFolders = enrichFolders(folders, rawAds, baseOrigin);
-    const rankedRes = await searchAndRankAds({
-      market: marketFilter || "ALL",
-      sort_by: "top",
-      limit: 6,
-      baseOrigin,
-    });
+      .slice(0, 8)
+      .map((b) => serializeBrandSummary(b, baseOrigin, velocities.get(b.id)));
 
     return {
       connectors: getConnectorStatus() as unknown as Record<string, unknown>,
       totals: {
-        shops_total: brands.length,
-        shops_dk: dkBrands.length,
-        shops_us_global: usBrands.length,
-        unique_ads_total: allCleanAds.length,
-        unique_ads_dk: dkAds.length,
-        unique_ads_us_global: usAds.length,
-        folders_total: folders.length,
-        by_format: byFormat,
+        shops_total: stats.shops_total,
+        shops_dk: stats.shops_dk,
+        shops_us_global: stats.shops_us_global,
+        unique_ads_total: stats.unique_ads_total,
+        unique_ads_dk: stats.unique_ads_dk,
+        unique_ads_us_global: stats.unique_ads_us_global,
+        folders_total: stats.folders_total,
+        by_format: stats.by_format,
       },
       top_10_shops: topShops,
-      folders: enrichedFolders,
+      folders: stats.folders,
       top_ads: rankedRes.items,
     };
   }
@@ -778,11 +696,19 @@ export function createFlakeMcpServer(baseOrigin: string): McpServer {
       const tab = args.initial_tab || "overview";
 
       if (tab === "shops") {
-        let brands = await loadAllBrands();
+        const [allBrands, velocities] = await Promise.all([
+          loadAllBrands(),
+          loadBrandVelocities(),
+        ]);
+        let brands = allBrands;
         if (args.market === "DK") brands = brands.filter((b) => b.market === "DK");
         else if (args.market === "US") brands = brands.filter((b) => b.market !== "DK");
-        brands.sort((a, b) => (b.active_ads_count || 0) - (a.active_ads_count || 0));
-        const shops = brands.slice(0, 25).map((b) => serializeBrandSummary(b, baseOrigin));
+        brands = [...brands].sort(
+          (a, b) => (b.active_ads_count || 0) - (a.active_ads_count || 0)
+        );
+        const shops = brands
+          .slice(0, 8)
+          .map((b) => serializeBrandSummary(b, baseOrigin, velocities.get(b.id)));
         return appViewResult(
           formatShopsListMarkdown({
             title: "Flake Workspace — Tracked Shops",
@@ -802,16 +728,12 @@ export function createFlakeMcpServer(baseOrigin: string): McpServer {
       }
 
       if (tab === "ads") {
-        const [result, folders] = await Promise.all([
-          searchAndRankAds({
-            market: args.market || "ALL",
-            sort_by: "top",
-            limit: 15,
-            baseOrigin,
-          }),
-          loadFolders(),
-        ]);
-        const cachedAds = getCachedAllAds() || [];
+        const result = await searchAndRankAds({
+          market: args.market || "ALL",
+          sort_by: "top",
+          limit: 8,
+          baseOrigin,
+        });
         return appViewResult(
           formatAdsListMarkdown({
             title: "Flake Workspace — Top Ads",
@@ -830,14 +752,13 @@ export function createFlakeMcpServer(baseOrigin: string): McpServer {
             resolved_brand: result.resolvedBrand,
             filters: { market: args.market || "ALL", sort_by: "top" },
             ads: result.items,
-            folders: enrichFolders(folders, cachedAds, baseOrigin),
+            folders: [],
           }
         );
       }
 
       if (tab === "folders") {
-        const [folders, allAds] = await Promise.all([loadFolders(), loadAllAds()]);
-        const enriched = enrichFolders(folders, allAds, baseOrigin);
+        const enriched = await loadEnrichedFolders(baseOrigin);
         return appViewResult(
           formatFoldersMarkdown(enriched, "Flake Workspace — Swipe-File Folders"),
           {
@@ -914,7 +835,13 @@ export function createFlakeMcpServer(baseOrigin: string): McpServer {
         sort_by: z
           .enum(["active_ads", "monthly_visits", "revenue", "trustpilot", "name"])
           .optional(),
-        limit: z.number().int().min(1).max(100).optional(),
+        limit: z
+          .number()
+          .int()
+          .min(1)
+          .max(20)
+          .optional()
+          .describe("Shops to return (default 8, max 20)"),
       },
       annotations: {
         readOnlyHint: true,
@@ -925,7 +852,11 @@ export function createFlakeMcpServer(baseOrigin: string): McpServer {
       _meta: { ui: { resourceUri: FLAKE_UI_RESOURCE_URI } },
     },
     async (args) => {
-      let brands = await loadAllBrands();
+      const [allBrands, velocities] = await Promise.all([
+        loadAllBrands(),
+        loadBrandVelocities(),
+      ]);
+      let brands = allBrands;
 
       if (args.market && args.market !== "ALL") {
         if (args.market === "DK") brands = brands.filter((b) => b.market === "DK");
@@ -990,8 +921,10 @@ export function createFlakeMcpServer(baseOrigin: string): McpServer {
         return (b.active_ads_count || 0) - (a.active_ads_count || 0);
       });
 
-      const limit = Math.min(100, Math.max(1, args.limit || 25));
-      const shops = brands.slice(0, limit).map((b) => serializeBrandSummary(b, baseOrigin));
+      const limit = Math.min(20, Math.max(1, args.limit ?? 8));
+      const shops = brands
+        .slice(0, limit)
+        .map((b) => serializeBrandSummary(b, baseOrigin, velocities.get(b.id)));
 
       const activeFilters = [
         args.market && args.market !== "ALL" ? `market=${args.market}` : null,
@@ -1061,17 +994,13 @@ export function createFlakeMcpServer(baseOrigin: string): McpServer {
         );
       }
 
-      const [brandAds, folders] = await Promise.all([
-        loadAdsForBrand(brand.id),
-        loadFolders(),
-      ]);
+      const brandAds = await loadAdsForBrand(brand.id);
       const detail = serializeBrandDetail(brand, brandAds, baseOrigin);
 
       return appViewResult(formatShopDetailMarkdown(detail), {
         view: "shop_detail",
         app_url: baseOrigin,
         shop: detail,
-        folders: enrichFolders(folders, getCachedAllAds() || brandAds, baseOrigin),
       });
     }
   );
@@ -1085,12 +1014,12 @@ export function createFlakeMcpServer(baseOrigin: string): McpServer {
     {
       title: "Search & Rank Ads",
       description:
-        "Primary single-call tool to search, filter, and rank deduplicated Meta Ads across Flake by brand name/domain, keyword, market, media format (video/image/carousel), platform, country, gender, age, min_reach, min_active_days, scaled_only (3+ variants), transcript availability, dedicated LP, folder, sort_by (top/reach/longest/duplicated/newest), and limit (up to 50). Automatically resolves brand names/domains and renders playable video/image cards directly in chat.",
+        "Primary Postgres-indexed tool to search, filter, and rank deduplicated Meta Ads across Flake by brand name/domain, keyword, market, media format, platform, country, gender, age, reach, active days, scaled_only (3+ variants), transcript, dedicated LP, or folder. Returns a small LLM-sized slice (default 8, max 15) and renders compact playable video/image cards in chat.",
       inputSchema: {
         query: z
           .string()
           .optional()
-          .describe("Search across copy, headline, spoken hook, transcript, LP URL, notes"),
+          .describe("Indexed full-text search across brand, copy, headline, hook, transcript, LP"),
         brand: z.string().optional().describe("Brand ID, name (e.g. 'Bloon Paris'), or domain"),
         market: z.enum(["ALL", "DK", "US", "EU", "GLOBAL"]).optional(),
         media_type: z.enum(["all", "video", "image", "carousel"]).optional(),
@@ -1108,7 +1037,13 @@ export function createFlakeMcpServer(baseOrigin: string): McpServer {
         dedicated_lp_only: z.boolean().optional(),
         folder_id: z.string().optional(),
         sort_by: z.enum(["top", "reach", "longest", "duplicated", "newest"]).optional(),
-        limit: z.number().int().min(1).max(50).optional(),
+        limit: z
+          .number()
+          .int()
+          .min(1)
+          .max(15)
+          .optional()
+          .describe("Ads to return (default 8, max 15)"),
         offset: z.number().int().min(0).optional(),
       },
       annotations: {
@@ -1120,11 +1055,8 @@ export function createFlakeMcpServer(baseOrigin: string): McpServer {
       _meta: { ui: { resourceUri: FLAKE_UI_RESOURCE_URI } },
     },
     async (args) => {
-      const [result, folders] = await Promise.all([
-        searchAndRankAds({ ...args, baseOrigin }),
-        loadFolders(),
-      ]);
-      const cachedAds = getCachedAllAds() || [];
+      const limit = Math.min(15, Math.max(1, args.limit ?? 8));
+      const result = await searchAndRankAds({ ...args, limit, baseOrigin });
 
       const activeFilters = [
         args.query ? `query="${args.query}"` : null,
@@ -1171,7 +1103,7 @@ export function createFlakeMcpServer(baseOrigin: string): McpServer {
             folder_id: args.folder_id,
           },
           ads: result.items,
-          folders: enrichFolders(folders, cachedAds, baseOrigin),
+          folders: [],
         }
       );
     }
@@ -1186,19 +1118,25 @@ export function createFlakeMcpServer(baseOrigin: string): McpServer {
     {
       title: "Winning Ads Leaderboard",
       description:
-        "Single-call leaderboard of the highest-ranked winning Meta Ads scored by scaling variants, active runtime, EU reach, and estimated DKK spend — either for a specific brand (via the optional `brand` parameter) or across a market (ALL/DK/US). Best tool for 'top N best ads from Brand X' or 'top winning ads in DK'. Automatically renders playable video/image cards directly in chat.",
+        "Single-call leaderboard of top-ranked winning Meta Ads scored by scaling variants, active runtime, EU reach, and est. DKK spend — for a specific brand or across a market (ALL/DK/US). Default 8 ads (max 15). Best tool for 'top ads from Brand X' or 'best winning ads in DK'.",
       inputSchema: {
         brand: z
           .string()
           .optional()
           .describe(
-            "Optional brand ID, name (e.g. 'Bloon Paris'), or domain (e.g. 'bloon-paris.com') to rank that brand's top ads in one call"
+            "Optional brand ID, name (e.g. 'Bloon Paris'), or domain to rank that brand's top ads in one call"
           ),
         market: z.enum(["ALL", "DK", "US", "EU", "GLOBAL"]).optional(),
         media_type: z.enum(["all", "video", "image", "carousel"]).optional(),
         min_active_days: z.number().int().min(0).optional(),
         scaled_only: z.boolean().optional(),
-        limit: z.number().int().min(1).max(50).optional(),
+        limit: z
+          .number()
+          .int()
+          .min(1)
+          .max(15)
+          .optional()
+          .describe("Ads to return (default 8, max 15)"),
       },
       annotations: {
         readOnlyHint: true,
@@ -1209,22 +1147,18 @@ export function createFlakeMcpServer(baseOrigin: string): McpServer {
       _meta: { ui: { resourceUri: FLAKE_UI_RESOURCE_URI } },
     },
     async (args) => {
-      const limit = Math.min(50, Math.max(1, args.limit || 15));
-      const [result, folders] = await Promise.all([
-        searchAndRankAds({
-          brand: args.brand,
-          market: args.market || "ALL",
-          media_type: args.media_type || "all",
-          min_active_days: args.min_active_days,
-          scaled_only: args.scaled_only,
-          sort_by: "top",
-          limit,
-          offset: 0,
-          baseOrigin,
-        }),
-        loadFolders(),
-      ]);
-      const cachedAds = getCachedAllAds() || [];
+      const limit = Math.min(15, Math.max(1, args.limit ?? 8));
+      const result = await searchAndRankAds({
+        brand: args.brand,
+        market: args.market || "ALL",
+        media_type: args.media_type || "all",
+        min_active_days: args.min_active_days,
+        scaled_only: args.scaled_only,
+        sort_by: "top",
+        limit,
+        offset: 0,
+        baseOrigin,
+      });
 
       const activeFilters = [
         args.market && args.market !== "ALL" ? `market=${args.market}` : null,
@@ -1264,7 +1198,7 @@ export function createFlakeMcpServer(baseOrigin: string): McpServer {
             sort_by: "top",
           },
           ads: result.items,
-          folders: enrichFolders(folders, cachedAds, baseOrigin),
+          folders: [],
         }
       );
     }
@@ -1297,10 +1231,10 @@ export function createFlakeMcpServer(baseOrigin: string): McpServer {
         return errorViewResult(`Annonce ikke fundet for ID "${ad_id}".`, "get_ad_details");
       }
 
-      const [brand, brandAds, folders] = await Promise.all([
+      const [brand, brandAds, enrichedFolders] = await Promise.all([
         resolveBrand(ad.brand_id),
         loadAdsForBrand(ad.brand_id),
-        loadFolders(),
+        loadEnrichedFolders(baseOrigin),
       ]);
 
       const rankIndex = buildAdRankIndex(
@@ -1312,7 +1246,7 @@ export function createFlakeMcpServer(baseOrigin: string): McpServer {
       const spend = getAdSpendDkk(ad, activeDays);
       const localAnalysis = analyzeAdLocally(ad);
       const audience = summarizeAdAudience(ad);
-      const folderMap = new Map(folders.map((f) => [f.id, f.name]));
+      const folderMap = new Map(enrichedFolders.map((f) => [f.id, f.name]));
 
       const safeThumb =
         toMcpSafeImageUrl(ad.thumbnail_url || ad.fallback_image_url, baseOrigin) || "";
@@ -1389,7 +1323,7 @@ export function createFlakeMcpServer(baseOrigin: string): McpServer {
           id,
           name: folderMap.get(id) || id,
         })),
-        all_folders: enrichFolders(folders, getCachedAllAds() || brandAds, baseOrigin),
+        all_folders: enrichedFolders,
       };
 
       return appViewResult(formatAdDetailMarkdown(adDetail), {
@@ -1416,7 +1350,13 @@ export function createFlakeMcpServer(baseOrigin: string): McpServer {
           .optional()
           .describe("Brand ID, name, or domain (omit to scan market-wide)"),
         market: z.enum(["ALL", "DK", "US"]).optional(),
-        limit: z.number().int().min(1).max(60).optional(),
+        limit: z
+          .number()
+          .int()
+          .min(1)
+          .max(20)
+          .optional()
+          .describe("Max hooks & LPs to return (default 8, max 20)"),
       },
       annotations: {
         readOnlyHint: true,
@@ -1426,9 +1366,9 @@ export function createFlakeMcpServer(baseOrigin: string): McpServer {
       },
       _meta: { ui: { resourceUri: FLAKE_UI_RESOURCE_URI } },
     },
-    async ({ brand: brandQuery, market, limit = 25 }) => {
+    async ({ brand: brandQuery, market, limit = 8 }) => {
+      const cappedLimit = Math.min(20, Math.max(1, limit));
       let targetBrand = null;
-      let ads: Ad[];
 
       if (brandQuery?.trim()) {
         targetBrand = await resolveBrand(brandQuery);
@@ -1438,135 +1378,70 @@ export function createFlakeMcpServer(baseOrigin: string): McpServer {
             "get_shop_hooks_and_funnels"
           );
         }
-        ads = await loadAdsForBrand(targetBrand.id);
-      } else {
-        const raw = await loadAllAds();
-        ads = dedupeAds(raw).filter((a) => !isCustomMediaAd(a));
-        if (market === "DK") ads = ads.filter((a) => a.market === "DK");
-        else if (market === "US") ads = ads.filter((a) => a.market !== "DK");
       }
 
-      const brands = targetBrand ? [targetBrand] : await loadAllBrands();
-      const rankIndex = buildAdRankIndex(ads, brands);
+      const hf = await loadHooksAndFunnels({
+        brandId: targetBrand?.id,
+        market: market || "ALL",
+        limit: cappedLimit,
+        baseOrigin,
+      });
 
-      const spokenHooks = ads
-        .filter((a) => Boolean((a.ai_hook_verbal || a.extracted_hook || "").trim()))
-        .sort(
-          (a, b) =>
-            (rankIndex.get(b.id)?.winnerScore || 0) -
-            (rankIndex.get(a.id)?.winnerScore || 0)
-        )
-        .slice(0, limit)
-        .map((a) => ({
-          ad_id: a.id,
-          brand_name: a.brand_name,
-          hook: (a.ai_hook_verbal || a.extracted_hook || "").trim(),
-          active_days: getActiveDays(a.started_running_at),
-          duplicated_count: a.duplicated_count || 1,
-          brand_rank: rankIndex.get(a.id)?.brandRank ?? null,
-          media_type: a.media_type,
-        }));
-
-      const lpGroups = new Map<
-        string,
-        {
-          url: string;
-          path: string;
-          funnel_type: string;
-          ads_count: number;
-          total_variants: number;
-          sample_ad_ids: string[];
-          brands: Set<string>;
-        }
-      >();
-
-      for (const ad of ads) {
-        if (!ad.landing_page_url) continue;
-        if (!isDedicatedLandingPage(ad.landing_page_path, ad.landing_page_url)) continue;
-        const cleanUrl = ad.landing_page_url.split("?")[0];
-        let lpPath = ad.landing_page_path || "/";
-        try {
-          lpPath = new URL(cleanUrl).pathname || "/";
-        } catch {
-          // keep fallback
-        }
-        const key = cleanUrl.toLowerCase();
-        const cur = lpGroups.get(key) || {
-          url: cleanUrl,
-          path: lpPath,
-          funnel_type: classifyFunnelType(cleanUrl, lpPath),
-          ads_count: 0,
-          total_variants: 0,
-          sample_ad_ids: [],
-          brands: new Set<string>(),
-        };
-        cur.ads_count += 1;
-        cur.total_variants += ad.duplicated_count || 1;
-        cur.brands.add(ad.brand_name);
-        if (cur.sample_ad_ids.length < 3) cur.sample_ad_ids.push(ad.id);
-        lpGroups.set(key, cur);
-      }
-
-      const dedicatedLandingPages = Array.from(lpGroups.values())
-        .sort((a, b) => b.total_variants - a.total_variants || b.ads_count - a.ads_count)
-        .slice(0, limit)
-        .map((g) => ({
-          url: g.url,
-          path: g.path,
-          funnel_type: g.funnel_type,
-          ads_count: g.ads_count,
-          total_variants: g.total_variants,
-          brands: Array.from(g.brands),
-          sample_ad_ids: g.sample_ad_ids,
-        }));
-
+      const spokenHooks = hf.spoken_hooks;
+      const dedicatedLandingPages = hf.dedicated_landing_pages;
       const sitemapFunnels = targetBrand
-        ? (targetBrand.discovered_landing_pages || []).slice(0, 30)
+        ? (targetBrand.discovered_landing_pages || []).slice(0, 12)
         : undefined;
 
       const scopeLabel = targetBrand
         ? `${targetBrand.name} (\`${targetBrand.id}\`)`
         : `Market: ${market || "ALL"}`;
       const mdSections: string[] = [
-        `[UI rendered: Interactive hooks & landing page funnels view (${spokenHooks.length} hooks, ${dedicatedLandingPages.length} dedicated LPs) is displayed directly to the user.]`,
-        `## Hooks & Funnels — ${scopeLabel} (${ads.length} ads scanned)`,
+        `[UI: ${spokenHooks.length} hook cards & ${dedicatedLandingPages.length} dedicated LPs rendered] Hooks & Funnels — ${scopeLabel}.`,
       ];
 
       if (spokenHooks.length > 0) {
         mdSections.push(
-          `### 0–3s Spoken Hooks (${spokenHooks.length})\n` +
+          `### 0–3s Hooks (${spokenHooks.length})\n` +
             spokenHooks
-              .map(
-                (h, idx) =>
-                  `${idx + 1}. **${h.brand_name}** (${h.media_type}, ${h.active_days}d, ${h.duplicated_count}x${h.brand_rank ? `, Brand #${h.brand_rank}` : ""}) \`ad_id: ${h.ad_id}\`\n   - "${cleanInline(h.hook, 260)}"`
-              )
+              .map((h, idx) => {
+                const meta = [
+                  h.media_type,
+                  `${h.active_days}d`,
+                  `${h.duplicated_count}x`,
+                  h.hook_category || null,
+                  h.started_label || null,
+                ]
+                  .filter(Boolean)
+                  .join(" · ");
+                return `${String(idx + 1).padStart(2, "0")}. **${h.brand_name}** (\`${h.ad_id}\`) · ${meta} — "${cleanInline(h.hook, 140)}"`;
+              })
               .join("\n")
         );
       } else {
-        mdSections.push("### 0–3s Spoken Hooks (0)\nNo extracted or transcribed hooks found.");
+        mdSections.push("### 0–3s Hooks (0)\nNo extracted or transcribed hooks found.");
       }
 
       if (dedicatedLandingPages.length > 0) {
         mdSections.push(
-          `### Dedicated Ad Landing Pages (${dedicatedLandingPages.length})\n` +
+          `### Dedicated LPs (${dedicatedLandingPages.length})\n` +
             dedicatedLandingPages
               .map(
                 (lp, idx) =>
-                  `${idx + 1}. **[${lp.funnel_type}]** ${lp.url} (\`${lp.path}\`) — ${lp.ads_count} ads / ${lp.total_variants} variants | Brands: ${lp.brands.join(", ")} | Sample ad_ids: ${lp.sample_ad_ids.map((id) => `\`${id}\``).join(", ")}`
+                  `${String(idx + 1).padStart(2, "0")}. [${lp.funnel_type}] \`${lp.path}\` · ${lp.ads_count} ads (${lp.total_variants}x) · ${lp.brands.slice(0, 2).join(", ")} · ${lp.url}`
               )
               .join("\n")
         );
-      } else {
-        mdSections.push("### Dedicated Ad Landing Pages (0)\nNo dedicated ad landing pages found.");
       }
 
       if (sitemapFunnels && sitemapFunnels.length > 0) {
         mdSections.push(
-          `### Discovered Sitemap Funnels (${sitemapFunnels.length})\n` +
+          `### Sitemap Funnels (${sitemapFunnels.length})\n` +
             sitemapFunnels
+              .slice(0, 8)
               .map(
-                (sf, idx) =>
-                  `${idx + 1}. [${sf.kind}] \`${sf.path}\`${sf.title ? ` — ${cleanInline(sf.title, 120)}` : ""} | ${sf.url}`
+                (sf) =>
+                  `- [${sf.kind}] \`${sf.path}\`${sf.title ? ` — ${cleanInline(sf.title, 70)}` : ""}`
               )
               .join("\n")
         );
@@ -1578,7 +1453,7 @@ export function createFlakeMcpServer(baseOrigin: string): McpServer {
         scope: targetBrand
           ? { brand_id: targetBrand.id, brand_name: targetBrand.name }
           : { market: market || "ALL" },
-        total_ads_scanned: ads.length,
+        total_ads_scanned: hf.total_ads_scanned,
         spoken_hooks: spokenHooks,
         dedicated_landing_pages: dedicatedLandingPages,
         discovered_sitemap_funnels: sitemapFunnels,
@@ -1622,19 +1497,26 @@ export function createFlakeMcpServer(baseOrigin: string): McpServer {
       }
 
       const validBrands = resolved.filter((b): b is NonNullable<typeof b> => Boolean(b));
-      const adsLists = await Promise.all(validBrands.map((b) => loadAdsForBrand(b.id)));
+      const [adsLists, velocities] = await Promise.all([
+        Promise.all(validBrands.map((b) => loadAdsForBrand(b.id))),
+        loadBrandVelocities(),
+      ]);
 
       const comparisons = validBrands.map((b, idx) => {
         const bAds = adsLists[idx];
         const rev = estimateShopRevenueSummary(b, bAds);
         const audience = summarizeAdsAudience(bAds);
         const offers = analyzeShopOfferStrategy(b, bAds);
+        const vel = velocities.get(b.id);
         return {
           id: b.id,
           name: b.name,
           website_url: b.website_url,
           logo_url: toMcpSafeImageUrl(b.logo_url, baseOrigin) || null,
           market: b.market,
+          category: b.category || null,
+          velocity_30d: vel?.velocity_30d ?? null,
+          sparkline: vel?.sparkline,
           active_ads_count: b.active_ads_count ?? bAds.length,
           unique_ads_in_db: bAds.length,
           monthly_visits: b.monthly_visits ?? 0,
@@ -1666,35 +1548,25 @@ export function createFlakeMcpServer(baseOrigin: string): McpServer {
       );
 
       const tableRows = [
-        "| Shop | Market | Active Ads (DB Unique) | Monthly Visits | Est. Revenue/mo | Est. AOV | Trustpilot | Media Mix (V/I/C) | Offer Stack |",
+        "| Shop | Market | Ads | Visits/mo | Est. Rev/mo | AOV | TP | Mix (V/I/C) | Offer |",
         "| --- | --- | --- | --- | --- | --- | --- | --- | --- |",
         ...comparisons.map((c) => {
-          const tp = c.trustpilot_score
-            ? `${c.trustpilot_score}/5 (${fmtInt(c.trustpilot_reviews)})`
-            : "—";
-          return `| **${c.name}** (\`${c.id}\`) | ${c.market} | ${c.active_ads_count} (${c.unique_ads_in_db}) | ${fmtInt(c.monthly_visits)} | ${c.formatted_revenue} | ${c.formatted_aov} | ${tp} | ${c.media_mix.video}/${c.media_mix.image}/${c.media_mix.carousel} | ${cleanInline(c.offer_stack, 80) || "—"} |`;
+          const tp = c.trustpilot_score ? `${c.trustpilot_score}/5` : "—";
+          return `| **${c.name}** (\`${c.id}\`) | ${c.market} | ${c.active_ads_count} | ${fmtCompactNum(c.monthly_visits)} | ${c.formatted_revenue} | ${c.formatted_aov} | ${tp} | ${c.media_mix.video}/${c.media_mix.image}/${c.media_mix.carousel} | ${cleanInline(c.offer_stack, 50) || "—"} |`;
         }),
       ].join("\n");
 
-      const detailLines = comparisons.map((c) =>
-        [
-          `### ${c.name} (${c.website_url})`,
-          `- **Audience:** ${c.audience_headline || "—"}`,
-          `- **Pixels (${c.pixels.length}):** ${c.pixels.join(", ") || "—"}`,
-          `- **Shopify Apps (${c.shopify_apps.length}):** ${c.shopify_apps.join(", ") || "—"}`,
-        ].join("\n")
+      const detailLines = comparisons.map(
+        (c) =>
+          `- **${c.name}** (${compactHost(c.website_url)}): ${c.audience_headline || "—"} · Pixels: ${c.pixels.slice(0, 4).join(", ") || "—"} · Apps: ${c.shopify_apps.slice(0, 5).join(", ") || "—"}`
       );
 
       const compareMd = [
-        `[UI rendered: Interactive side-by-side comparison of ${comparisons.length} shops is displayed directly to the user.]`,
-        `## Shop Comparison (${comparisons.map((c) => c.name).join(" vs ")})`,
+        `[UI: Side-by-side comparison of ${comparisons.length} shops rendered]`,
+        `## ${comparisons.map((c) => c.name).join(" vs ")}`,
         tableRows,
-        [
-          "### Tech Stack Overlap",
-          `- **Shared Pixels:** ${sharedPixels.join(", ") || "None"}`,
-          `- **Shared Shopify Apps:** ${sharedApps.join(", ") || "None"}`,
-        ].join("\n"),
-        detailLines.join("\n\n"),
+        `### Stack Overlap\n- Shared Pixels: ${sharedPixels.join(", ") || "None"} · Shared Apps: ${sharedApps.join(", ") || "None"}`,
+        detailLines.join("\n"),
       ].join("\n\n");
 
       return appViewResult(compareMd, {
@@ -1729,8 +1601,7 @@ export function createFlakeMcpServer(baseOrigin: string): McpServer {
       _meta: { ui: { resourceUri: FLAKE_UI_RESOURCE_URI } },
     },
     async () => {
-      const [folders, allAds] = await Promise.all([loadFolders(), loadAllAds()]);
-      const enriched = enrichFolders(folders, allAds, baseOrigin);
+      const enriched = await loadEnrichedFolders(baseOrigin);
 
       return appViewResult(formatFoldersMarkdown(enriched), {
         view: "folders",
@@ -1754,7 +1625,13 @@ export function createFlakeMcpServer(baseOrigin: string): McpServer {
       inputSchema: {
         folder_id: z.string().optional(),
         folder_name: z.string().optional(),
-        limit: z.number().int().min(1).max(100).optional(),
+        limit: z
+          .number()
+          .int()
+          .min(1)
+          .max(20)
+          .optional()
+          .describe("Ads to return (default 10, max 20)"),
       },
       annotations: {
         readOnlyHint: true,
@@ -1764,7 +1641,8 @@ export function createFlakeMcpServer(baseOrigin: string): McpServer {
       },
       _meta: { ui: { resourceUri: FLAKE_UI_RESOURCE_URI } },
     },
-    async ({ folder_id, folder_name, limit = 50 }) => {
+    async ({ folder_id, folder_name, limit = 10 }) => {
+      const cappedLimit = Math.min(20, Math.max(1, limit));
       const folder = await resolveFolder(folder_id, folder_name);
       if (!folder) {
         return errorViewResult(
@@ -1773,34 +1651,32 @@ export function createFlakeMcpServer(baseOrigin: string): McpServer {
         );
       }
 
-      const [brands, allAds, folders] = await Promise.all([
-        loadAllBrands(),
-        loadAllAds(),
-        loadFolders(),
+      const [result, enrichedFolders] = await Promise.all([
+        searchAndRankAds({
+          folder_id: folder.id,
+          sort_by: "newest",
+          limit: cappedLimit,
+          offset: 0,
+          baseOrigin,
+        }),
+        loadEnrichedFolders(baseOrigin),
       ]);
-      const folderAds = dedupeAds(
-        allAds.filter((a) => (a.board_ids || []).includes(folder.id))
-      );
-      const rankIndex = buildAdRankIndex(folderAds, brands);
-      const serialized = folderAds
-        .slice(0, Math.min(100, limit))
-        .map((a) => serializeAdSummary(a, rankIndex.get(a.id), baseOrigin));
 
       return appViewResult(
         formatAdsListMarkdown({
           title: `Folder "${folder.name}" (\`${folder.id}\`)`,
-          ads: serialized,
-          totalMatched: folderAds.length,
+          ads: result.items,
+          totalMatched: result.totalMatched,
           offset: 0,
           filterSummary: folder.description ? cleanInline(folder.description, 100) : undefined,
         }),
         {
           view: "folder_ads",
           app_url: baseOrigin,
-          folder: { ...folder, saved_ads_count: folderAds.length },
-          total_ads: folderAds.length,
-          ads: serialized,
-          folders: enrichFolders(folders, allAds, baseOrigin),
+          folder: { ...folder, saved_ads_count: result.totalMatched },
+          total_ads: result.totalMatched,
+          ads: result.items,
+          folders: enrichedFolders,
         }
       );
     }
@@ -1855,8 +1731,7 @@ export function createFlakeMcpServer(baseOrigin: string): McpServer {
         if (error) return errorViewResult(error.message, "manage_folder");
 
         invalidateMcpCache();
-        const [folders, allAds] = await Promise.all([loadFolders(), loadAllAds()]);
-        const enriched = enrichFolders(folders, allAds, baseOrigin);
+        const enriched = await loadEnrichedFolders(baseOrigin);
         const md = [
           `[UI rendered: Folder creation confirmation is displayed directly to the user.]`,
           `## Folder Created: ${folder.name}`,
@@ -1889,8 +1764,7 @@ export function createFlakeMcpServer(baseOrigin: string): McpServer {
         if (error) return errorViewResult(error.message, "manage_folder");
 
         invalidateMcpCache();
-        const [folders, allAds] = await Promise.all([loadFolders(), loadAllAds()]);
-        const enriched = enrichFolders(folders, allAds, baseOrigin);
+        const enriched = await loadEnrichedFolders(baseOrigin);
         const md = [
           `[UI rendered: Folder deletion confirmation is displayed directly to the user.]`,
           `## Folder Deleted: ${existing.name} (\`${existing.id}\`)`,
@@ -1926,8 +1800,7 @@ export function createFlakeMcpServer(baseOrigin: string): McpServer {
       if (error) return errorViewResult(error.message, "manage_folder");
 
       invalidateMcpCache();
-      const [folders, allAds] = await Promise.all([loadFolders(), loadAllAds()]);
-      const enriched = enrichFolders(folders, allAds, baseOrigin);
+      const enriched = await loadEnrichedFolders(baseOrigin);
       const md = [
         `[UI rendered: Folder update confirmation is displayed directly to the user.]`,
         `## Folder Updated: ${updated.name}`,
@@ -2021,8 +1894,7 @@ export function createFlakeMcpServer(baseOrigin: string): McpServer {
       if (error) return errorViewResult(error.message, "save_ad_to_folder");
 
       invalidateMcpCache();
-      const [folders, allAds] = await Promise.all([loadFolders(), loadAllAds()]);
-      const enriched = enrichFolders(folders, allAds, baseOrigin);
+      const enriched = await loadEnrichedFolders(baseOrigin);
       const serializedAd = serializeAdSummary(updatedAd, undefined, baseOrigin);
       const verb = args.action === "add" ? "Saved to" : "Removed from";
 
@@ -2453,8 +2325,48 @@ export function createFlakeMcpServer(baseOrigin: string): McpServer {
   );
 
   // =========================================================================
-  // DATA RESOURCES
+  // BUILT-IN MCP SKILL RESOURCES (2) + DATA RESOURCES (2) + UI RESOURCE (1) = 5
   // =========================================================================
+  server.registerResource(
+    "skill-playbook",
+    "flake://skills/playbook",
+    {
+      title: "Flake MCP Skill & Playbook",
+      description:
+        "Concise guide on choosing the right Flake tool, token-efficient small-batch research, and creative intelligence workflows.",
+      mimeType: "text/markdown",
+    },
+    async (uri) => ({
+      contents: [
+        {
+          uri: uri.href,
+          mimeType: "text/markdown",
+          text: FLAKE_SKILL_PLAYBOOK_MD,
+        },
+      ],
+    })
+  );
+
+  server.registerResource(
+    "skill-creative-research",
+    "flake://skills/creative-research",
+    {
+      title: "Flake Creative Research & Hook Framework",
+      description:
+        "Performance marketing framework for spotting scaled winning ads, extracting 0–3s hooks, auditing dedicated LPs, and writing shoot-ready briefs.",
+      mimeType: "text/markdown",
+    },
+    async (uri) => ({
+      contents: [
+        {
+          uri: uri.href,
+          mimeType: "text/markdown",
+          text: FLAKE_SKILL_CREATIVE_RESEARCH_MD,
+        },
+      ],
+    })
+  );
+
   server.registerResource(
     "catalog-summary",
     "flake://catalog/summary",
@@ -2464,12 +2376,11 @@ export function createFlakeMcpServer(baseOrigin: string): McpServer {
       mimeType: "application/json",
     },
     async (uri) => {
-      const [brands, rawAds, folders] = await Promise.all([
+      const [brands, stats, velocities] = await Promise.all([
         loadAllBrands(),
-        loadAllAds(),
-        loadFolders(),
+        loadCatalogStats("ALL", baseOrigin),
+        loadBrandVelocities(),
       ]);
-      const ads = dedupeAds(rawAds).filter((a) => !isCustomMediaAd(a));
       return {
         contents: [
           {
@@ -2478,10 +2389,13 @@ export function createFlakeMcpServer(baseOrigin: string): McpServer {
             text: JSON.stringify(
               {
                 app_url: baseOrigin,
-                shops_count: brands.length,
-                unique_ads_count: ads.length,
-                folders_count: folders.length,
-                shops: brands.slice(0, 25).map((b) => serializeBrandSummary(b, baseOrigin)),
+                shops_count: stats.shops_total,
+                unique_ads_count: stats.unique_ads_total,
+                folders_count: stats.folders_total,
+                by_format: stats.by_format,
+                shops: brands
+                  .slice(0, 15)
+                  .map((b) => serializeBrandSummary(b, baseOrigin, velocities.get(b.id))),
               },
               null,
               2
@@ -2501,17 +2415,13 @@ export function createFlakeMcpServer(baseOrigin: string): McpServer {
       mimeType: "application/json",
     },
     async (uri) => {
-      const [folders, allAds] = await Promise.all([loadFolders(), loadAllAds()]);
+      const folders = await loadEnrichedFolders(baseOrigin);
       return {
         contents: [
           {
             uri: uri.href,
             mimeType: "application/json",
-            text: JSON.stringify(
-              { folders: enrichFolders(folders, allAds, baseOrigin) },
-              null,
-              2
-            ),
+            text: JSON.stringify({ folders }, null, 2),
           },
         ],
       };
@@ -2519,14 +2429,143 @@ export function createFlakeMcpServer(baseOrigin: string): McpServer {
   );
 
   // =========================================================================
-  // PROMPTS
+  // BUILT-IN MCP PROMPTS / WORKFLOW SKILLS (6)
   // =========================================================================
   server.registerPrompt(
-    "creative-brief-from-competitor",
+    "find-winning-ads",
     {
-      title: "Creative Brief From Competitor",
+      title: "Find Winning Ads",
       description:
-        "Builds a performance marketing creative brief (hooks, angles, offers, funnels) modeled on a competitor tracked in Flake.",
+        "Pulls a small, ranked batch of top-performing Meta ads for a brand, keyword, or market and explains why they scale.",
+      argsSchema: {
+        brand: z.string().optional().describe("Optional brand name or domain (e.g. 'Bloon Paris')"),
+        query: z.string().optional().describe("Optional keyword, product, or angle"),
+        market: z.enum(["ALL", "DK", "US"]).optional().describe("Market filter (ALL, DK, or US)"),
+        limit: z.string().optional().describe("Number of ads to return (default 8, max 15)"),
+      },
+    },
+    ({ brand, query, market, limit }) => {
+      const n = Math.min(15, Math.max(1, Number(limit) || 8));
+      const scope = [
+        brand ? `brand: "${brand}"` : null,
+        query ? `query: "${query}"` : null,
+        market ? `market: "${market}"` : null,
+      ]
+        .filter(Boolean)
+        .join(", ");
+      const toolCall = query
+        ? `\`search_ads({ ${[
+            brand ? `brand: "${brand}"` : null,
+            `query: "${query}"`,
+            market ? `market: "${market}"` : null,
+            `sort_by: "top"`,
+            `limit: ${n}`,
+          ]
+            .filter(Boolean)
+            .join(", ")} })\``
+        : `\`get_winning_ads_leaderboard({ ${[
+            brand ? `brand: "${brand}"` : null,
+            market ? `market: "${market}"` : null,
+            `limit: ${n}`,
+          ]
+            .filter(Boolean)
+            .join(", ")} })\``;
+
+      return {
+        messages: [
+          {
+            role: "user",
+            content: {
+              type: "text",
+              text: `Find the top ${n} winning Meta ads in Flake${scope ? ` (${scope})` : ""}:
+1. Make ONE focused call to ${toolCall}. Do not pre-call \`list_shops\`.
+2. Since compact playable ad cards are rendered directly for me, give a sharp, concise breakdown of:
+   - The strongest scaling winners (longest runtime, variant count, EU reach / spend)
+   - Recurring 0–3s hooks, creative formats, and landing page patterns
+   - 3 concrete angles worth testing next (cite exact \`ad_id\`s if I should deep-dive any with \`get_ad_details\`).`,
+            },
+          },
+        ],
+      };
+    }
+  );
+
+  server.registerPrompt(
+    "spy-competitor",
+    {
+      title: "Spy on Competitor",
+      description:
+        "Runs a fast, focused DTC competitor teardown: revenue/AOV, tech stack, offer levers, scaling ads, and landing page funnels.",
+      argsSchema: {
+        brand: z.string().describe("Competitor brand name or domain tracked in Flake"),
+      },
+    },
+    ({ brand }) => ({
+      messages: [
+        {
+          role: "user",
+          content: {
+            type: "text",
+            text: `Run a focused competitor teardown on "${brand}" using Flake MCP:
+1. Call \`get_shop_intelligence({ brand: "${brand}" })\` ONCE to retrieve their traffic, estimated monthly revenue/AOV, Trustpilot, tech stack, offer strategy, funnels, and top ads.
+2. Only if they have minimal hook data in step 1, call \`get_shop_hooks_and_funnels({ brand: "${brand}", limit: 8 })\`.
+3. Deliver a concise strategist teardown covering: (a) Scale & Revenue Signal, (b) Tech & Funnel Architecture, (c) Core Offer Stack & Claims, (d) Winning Creative Patterns, and (e) 3 Exploitable Gaps.`,
+          },
+        },
+      ],
+    })
+  );
+
+  server.registerPrompt(
+    "hook-research",
+    {
+      title: "Hook & Funnel Research",
+      description:
+        "Mines proven 0–3s spoken video hooks and dedicated landing pages across a brand, market, or topic.",
+      argsSchema: {
+        brand: z.string().optional().describe("Optional brand name or domain"),
+        market: z.enum(["ALL", "DK", "US"]).optional().describe("Optional market (ALL, DK, US)"),
+        topic: z.string().optional().describe("Optional product, angle, or keyword"),
+      },
+    },
+    ({ brand, market = "ALL", topic }) => ({
+      messages: [
+        {
+          role: "user",
+          content: {
+            type: "text",
+            text: `Research the highest-performing 0–3s video hooks in Flake (${[
+              brand ? `brand: "${brand}"` : null,
+              `market: "${market}"`,
+              topic ? `topic: "${topic}"` : null,
+            ]
+              .filter(Boolean)
+              .join(", ")}):
+1. Call \`get_shop_hooks_and_funnels({ ${[
+              brand ? `brand: "${brand}"` : null,
+              !brand ? `market: "${market}"` : null,
+              `limit: 8`,
+            ]
+              .filter(Boolean)
+              .join(", ")} })\`${
+              topic
+                ? ` and \`search_ads({ query: "${topic}", ${brand ? `brand: "${brand}", ` : ""}market: "${market}", media_type: "video", scaled_only: true, sort_by: "top", limit: 8 })\``
+                : ""
+            }.
+2. Group the proven hooks by pattern (pain-point, curiosity, before/after, social proof, offer) and note which dedicated landing pages they feed into.
+3. Write 8 shoot-ready 0–3s spoken + visual hook variations we can test immediately.`,
+          },
+        },
+      ],
+    })
+  );
+
+  server.registerPrompt(
+    "creative-brief",
+    {
+      title: "Build Creative Brief",
+      description:
+        "Turns a competitor's winning ads, 0–3s hooks, and landing page funnel into a shoot-ready creative brief & script outline.",
       argsSchema: {
         brand: z.string().describe("Brand name or domain tracked in Flake"),
       },
@@ -2537,11 +2576,14 @@ export function createFlakeMcpServer(baseOrigin: string): McpServer {
           role: "user",
           content: {
             type: "text",
-            text: `Use Flake MCP tools to analyze "${brand}" end-to-end:
-1. Call \`get_shop_intelligence\` for "${brand}" to get their revenue/AOV estimate, offer strategy, bestsellers, audience demographics, and top ranked ads.
-2. Call \`get_shop_hooks_and_funnels\` for "${brand}" to extract their top 0-3s spoken hooks and dedicated landing pages.
-3. For their #1 or #2 top-ranked video ad, call \`get_ad_details\` (and \`transcribe_ad_video\` if missing a transcript), plus \`audit_landing_page\` on their main dedicated LP.
-4. Synthesize a concrete Creative Strategy Brief with: (a) Winning Offer Stack, (b) Top 5 Hook Variations to test, (c) Script Structure (0-3s hook, problem, proof, CTA), and (d) Landing Page Funnel recommendations.`,
+            text: `Build a shoot-ready performance creative brief modeled on "${brand}" using progressive disclosure:
+1. Call \`get_shop_intelligence({ brand: "${brand}" })\` and \`get_shop_hooks_and_funnels({ brand: "${brand}", limit: 8 })\`.
+2. Call \`get_ad_details\` ONLY on their #1 or #2 top-ranked video ad (plus \`audit_landing_page\` on their primary dedicated LP if one exists).
+3. Synthesize a crisp Creative Brief with:
+   - **Winning Offer Stack** & positioning angle
+   - **5 Testable 0–3s Hooks** (spoken line + visual shot)
+   - **30-Second Script Blueprint** (Hook → Problem/Mechanism → Proof/Demo → Offer/CTA)
+   - **Landing Page Message Match** recommendations.`,
           },
         },
       ],
@@ -2549,30 +2591,62 @@ export function createFlakeMcpServer(baseOrigin: string): McpServer {
   );
 
   server.registerPrompt(
-    "winning-hooks-research",
+    "compare-brands",
     {
-      title: "Winning Hooks Research",
+      title: "Compare Brands",
       description:
-        "Finds top-performing spoken hooks and scaled creative formats across Flake's DK or US catalog.",
+        "Benchmarks 2–5 e-commerce brands side by side on active ads, velocity, revenue, tech overlap, and offer strategy.",
       argsSchema: {
-        market: z.enum(["ALL", "DK", "US"]).optional(),
-        topic: z.string().optional().describe("Optional angle, product, or keyword"),
+        brands: z
+          .string()
+          .describe("Comma-separated list of 2–5 brand names or domains (e.g. 'Bloon Paris, Mellow')"),
       },
     },
-    ({ market = "ALL", topic }) => ({
+    ({ brands }) => {
+      const parsed = brands
+        .split(",")
+        .map((b) => b.trim())
+        .filter(Boolean)
+        .slice(0, 5);
+      const jsonList = JSON.stringify(parsed.length >= 2 ? parsed : [brands]);
+      return {
+        messages: [
+          {
+            role: "user",
+            content: {
+              type: "text",
+              text: `Benchmark these brands side by side in Flake: ${brands}.
+1. Call \`compare_shops({ brands: ${jsonList} })\` ONCE.
+2. Summarize the key strategic differences concisely: who is scaling fastest, estimated revenue/AOV leaders, shared vs unique Shopify apps/pixels, offer-stack contrast, and the top opportunity to differentiate.`,
+            },
+          },
+        ],
+      };
+    }
+  );
+
+  server.registerPrompt(
+    "save-to-swipefile",
+    {
+      title: "Curate & Save to Swipe-File",
+      description:
+        "Finds the top winning ads for a brand or keyword and saves the best picks into a Flake swipe-file folder with strategist notes.",
+      argsSchema: {
+        folder_name: z.string().describe("Target swipe-file folder name"),
+        query_or_brand: z.string().describe("Brand name, domain, or search keyword"),
+      },
+    },
+    ({ folder_name, query_or_brand }) => ({
       messages: [
         {
           role: "user",
           content: {
             type: "text",
-            text: `Find the strongest proven ad hooks in Flake (market: ${market}${
-              topic ? `, topic: "${topic}"` : ""
-            }):
-1. Call \`search_ads\` with \`market: "${market}"\`, \`media_type: "video"\`, \`scaled_only: true\`, \`sort_by: "top"\`${
-              topic ? `, \`query: "${topic}"\`` : ""
-            }, \`limit: 15\`.
-2. Call \`get_shop_hooks_and_funnels\` to inspect spoken 0-3s hooks and high-converting LPs.
-3. Summarize the recurring hook patterns, why they work, and give 10 ready-to-shoot hook scripts adapted to our brand.`,
+            text: `Curate top creatives for "${query_or_brand}" into the Flake folder "${folder_name}":
+1. Call \`search_ads({ brand: "${query_or_brand}", sort_by: "top", limit: 8 })\` (if 0 brand hits, retry once with \`query: "${query_or_brand}", sort_by: "top", limit: 8\`).
+2. Call \`list_folders({})\` to check if "${folder_name}" exists — if not, create it with \`manage_folder({ action: "create", name: "${folder_name}" })\`.
+3. Pick the top 3–5 strongest scaling winners and save each via \`save_ad_to_folder({ action: "add", ad_id, folder_name: "${folder_name}", user_notes: "<1-line hook/angle takeaway>" })\`.
+4. Return a short summary of the saved ads and why each earned a spot in "${folder_name}".`,
           },
         },
       ],

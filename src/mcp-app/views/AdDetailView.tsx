@@ -2,6 +2,7 @@ import React, { useState } from "react";
 import {
   cleanHost,
   fmtCompact,
+  pad2,
   type AppActionsContext,
   type McpAdDetail,
 } from "../types";
@@ -45,8 +46,7 @@ export function AdDetailView({
 
   const metricParts: string[] = [];
   if (ad.active_days > 0) metricParts.push(`${ad.active_days}d`);
-  if (ad.duplicated_count > 1)
-    metricParts.push(`${ad.duplicated_count} varianter`);
+  if (ad.duplicated_count > 1) metricParts.push(`${ad.duplicated_count}x`);
   if (ad.spend_dkk?.formattedTotal)
     metricParts.push(`Est. ${ad.spend_dkk.formattedTotal}`);
   if (ad.ranking?.impressions)
@@ -104,88 +104,89 @@ export function AdDetailView({
 
   return (
     <div className="flk-inspector-grid">
-      {/* LEFT: Media */}
+      {/* LEFT: Compact Media Frame */}
       <div className="flk-inspector-media">
-        {activeSlide ? (
-          activeSlide.media_type === "video" &&
-          activeSlide.media_url &&
-          failedVideoKey !== `${ad.id}:${slideIdx}` ? (
+        <div className="flk-inspector-frame">
+          {activeSlide ? (
+            activeSlide.media_type === "video" &&
+            activeSlide.media_url &&
+            failedVideoKey !== `${ad.id}:${slideIdx}` ? (
+              <video
+                src={activeSlide.media_url}
+                poster={activeSlide.thumbnail_url || undefined}
+                controls
+                playsInline
+                onError={() => setFailedVideoKey(`${ad.id}:${slideIdx}`)}
+              />
+            ) : (
+              <img
+                src={
+                  activeSlide.media_type === "video"
+                    ? activeSlide.thumbnail_url
+                    : activeSlide.media_url || activeSlide.thumbnail_url
+                }
+                alt={activeSlide.headline || ad.brand_name}
+              />
+            )
+          ) : ad.media_type === "video" &&
+            ad.media_url &&
+            failedVideoKey !== `${ad.id}:0` ? (
             <video
-              src={activeSlide.media_url}
-              poster={activeSlide.thumbnail_url || undefined}
+              src={ad.media_url}
+              poster={ad.thumbnail_url || undefined}
               controls
               playsInline
-              onError={() => setFailedVideoKey(`${ad.id}:${slideIdx}`)}
+              onError={() => setFailedVideoKey(`${ad.id}:0`)}
             />
           ) : (
             <img
               src={
-                activeSlide.media_type === "video"
-                  ? activeSlide.thumbnail_url
-                  : activeSlide.media_url || activeSlide.thumbnail_url
+                ad.media_type === "video"
+                  ? ad.thumbnail_url
+                  : ad.media_url || ad.thumbnail_url
               }
-              alt={activeSlide.headline || ad.brand_name}
+              alt={ad.headline || ad.brand_name}
             />
-          )
-        ) : ad.media_type === "video" &&
-          ad.media_url &&
-          failedVideoKey !== `${ad.id}:0` ? (
-          <video
-            src={ad.media_url}
-            poster={ad.thumbnail_url || undefined}
-            controls
-            playsInline
-            onError={() => setFailedVideoKey(`${ad.id}:0`)}
-          />
-        ) : (
-          <img
-            src={
-              ad.media_type === "video"
-                ? ad.thumbnail_url
-                : ad.media_url || ad.thumbnail_url
-            }
-            alt={ad.headline || ad.brand_name}
-          />
-        )}
+          )}
 
-        {cards && cards.length > 1 && (
-          <div className="flk-carousel-bar">
-            <button
-              type="button"
-              className="flk-carousel-arrow"
-              aria-label="Forrige slide"
-              onClick={() =>
-                setSlideIdx((i) => (i - 1 + cards.length) % cards.length)
-              }
-            >
-              <IconChevronLeft size={13} />
-            </button>
-            <span>
-              {slideIdx + 1} / {cards.length}
-            </span>
-            <button
-              type="button"
-              className="flk-carousel-arrow"
-              aria-label="Næste slide"
-              onClick={() => setSlideIdx((i) => (i + 1) % cards.length)}
-            >
-              <IconChevronRight size={13} />
-            </button>
-          </div>
-        )}
+          {cards && cards.length > 1 && (
+            <div className="flk-carousel-bar">
+              <button
+                type="button"
+                className="flk-carousel-arrow"
+                aria-label="Forrige slide"
+                onClick={() =>
+                  setSlideIdx((i) => (i - 1 + cards.length) % cards.length)
+                }
+              >
+                <IconChevronLeft size={12} />
+              </button>
+              <span>
+                {slideIdx + 1} / {cards.length}
+              </span>
+              <button
+                type="button"
+                className="flk-carousel-arrow"
+                aria-label="Næste slide"
+                onClick={() => setSlideIdx((i) => (i + 1) % cards.length)}
+              >
+                <IconChevronRight size={12} />
+              </button>
+            </div>
+          )}
+        </div>
       </div>
 
-      {/* RIGHT: Clean details */}
-      <div className="flk-stack" style={{ gap: 12 }}>
-        {/* Brand + Metrics */}
-        <div className="flk-stack" style={{ gap: 4 }}>
+      {/* RIGHT: Tight Details */}
+      <div className="flk-stack" style={{ gap: 10 }}>
+        <div className="flk-stack" style={{ gap: 3 }}>
           <div className="flk-row flk-wrap" style={{ gap: 6 }}>
             <button
               type="button"
               className="flk-link-btn"
               style={{
                 color: "var(--flk-text)",
-                fontSize: 15,
+                fontSize: 14,
                 fontWeight: 600,
                 letterSpacing: "-0.02em",
               }}
@@ -199,28 +200,27 @@ export function AdDetailView({
             </button>
             {ad.ranking?.brandRank && (
               <span className="flk-pill flk-pill-accent">
-                #{ad.ranking.brandRank}
+                {pad2(ad.ranking.brandRank)}
               </span>
             )}
           </div>
 
           {metricParts.length > 0 && (
-            <div className="flk-muted" style={{ fontSize: 12, fontWeight: 500 }}>
+            <div className="flk-muted" style={{ fontSize: 11.5, fontWeight: 500 }}>
               {metricParts.join(" · ")}
             </div>
           )}
         </div>
 
-        {/* 0–3s Hook & Transcript (or subtle Transskriber button) */}
         {hook03 && (
-          <div className="flk-stack" style={{ gap: 4 }}>
+          <div className="flk-stack" style={{ gap: 3 }}>
             <span className="flk-section-label">0–3s Hook</span>
             <div className="flk-quote">“{hook03}”</div>
           </div>
         )}
 
         {transcript ? (
-          <div className="flk-stack" style={{ gap: 4 }}>
+          <div className="flk-stack" style={{ gap: 3 }}>
             <div className="flk-between">
               <span className="flk-section-label">Transskription</span>
               <button
@@ -230,18 +230,18 @@ export function AdDetailView({
                 onClick={() => void copyStr("tr", transcript)}
               >
                 {copiedKey === "tr" ? (
-                  <IconCheck size={12} />
+                  <IconCheck size={11} />
                 ) : (
-                  <IconCopy size={12} />
+                  <IconCopy size={11} />
                 )}
               </button>
             </div>
             <div
               style={{
-                fontSize: 12,
-                lineHeight: 1.55,
+                fontSize: 11.5,
+                lineHeight: 1.5,
                 whiteSpace: "pre-wrap",
-                maxHeight: 150,
+                maxHeight: 130,
                 overflowY: "auto",
                 color: "var(--flk-text-sub)",
               }}
@@ -258,16 +258,15 @@ export function AdDetailView({
                 disabled={transcribing}
                 onClick={() => void runTranscribe()}
               >
-                <IconMic size={12} />
+                <IconMic size={11} />
                 <span>{transcribing ? "Transskriberer..." : "Transskriber"}</span>
               </button>
             </div>
           )
         )}
 
-        {/* Clean Ad Copy */}
         {(ad.headline || ad.primary_text) && (
-          <div className="flk-stack" style={{ gap: 4 }}>
+          <div className="flk-stack" style={{ gap: 3 }}>
             <div className="flk-between">
               <span className="flk-section-label">Annoncetekst</span>
               <button
@@ -282,22 +281,22 @@ export function AdDetailView({
                 }
               >
                 {copiedKey === "copy" ? (
-                  <IconCheck size={12} />
+                  <IconCheck size={11} />
                 ) : (
-                  <IconCopy size={12} />
+                  <IconCopy size={11} />
                 )}
               </button>
             </div>
             {ad.headline && (
-              <div style={{ fontWeight: 600, fontSize: 13 }}>{ad.headline}</div>
+              <div style={{ fontWeight: 600, fontSize: 12.5 }}>{ad.headline}</div>
             )}
             {ad.primary_text && (
               <div
                 style={{
-                  fontSize: 12,
-                  lineHeight: 1.55,
+                  fontSize: 11.5,
+                  lineHeight: 1.5,
                   whiteSpace: "pre-wrap",
-                  maxHeight: 160,
+                  maxHeight: 135,
                   overflowY: "auto",
                   color: "var(--flk-text-sub)",
                 }}
@@ -308,17 +307,16 @@ export function AdDetailView({
           </div>
         )}
 
-        {/* Existing Notes/Tags (only if already saved) */}
         {hasExistingNotes && (
-          <div className="flk-stack" style={{ gap: 4 }}>
+          <div className="flk-stack" style={{ gap: 3 }}>
             <span className="flk-section-label">Noter</span>
             {ad.user_notes?.trim() && (
-              <div style={{ fontSize: 12, whiteSpace: "pre-wrap" }}>
+              <div style={{ fontSize: 11.5, whiteSpace: "pre-wrap" }}>
                 {ad.user_notes}
               </div>
             )}
             {ad.tags.length > 0 && (
-              <div className="flk-row flk-wrap" style={{ gap: 5 }}>
+              <div className="flk-row flk-wrap" style={{ gap: 4 }}>
                 {ad.tags.map((t) => (
                   <span key={t} className="flk-pill">
                     #{t}
@@ -329,7 +327,6 @@ export function AdDetailView({
           </div>
         )}
 
-        {/* Clean External Links + Optional Collapsible Folder Pill */}
         <div
           className="flk-row flk-wrap"
           style={{
@@ -341,21 +338,21 @@ export function AdDetailView({
           {ad.landing_page_url && (
             <button
               type="button"
-              className="flk-btn"
+              className="flk-link-btn"
               onClick={() => ctx.openLink(ad.landing_page_url)}
             >
               <span>{cleanHost(ad.landing_page_url)}</span>
-              <IconExternal size={11} />
+              <IconExternal size={10} />
             </button>
           )}
           {metaUrl && (
             <button
               type="button"
-              className="flk-btn"
+              className="flk-link-btn"
               onClick={() => ctx.openLink(metaUrl)}
             >
               <span>Meta Ad Library</span>
-              <IconExternal size={11} />
+              <IconExternal size={10} />
             </button>
           )}
           {availableFolders.length > 0 && (
@@ -364,21 +361,20 @@ export function AdDetailView({
               className={`flk-pill flk-pill-btn${
                 savedFolderIds.length > 0 ? " flk-pill-accent" : ""
               }`}
-              style={{ padding: "5px 10px" }}
               onClick={() => setFolderPickerOpen((o) => !o)}
             >
-              <IconBookmark size={11} />
+              <IconBookmark size={10} />
               <span>
                 {savedFolderIds.length > 0
                   ? `Gemt (${savedFolderIds.length})`
-                  : "Gem i mappe"}
+                  : "Gem"}
               </span>
             </button>
           )}
         </div>
 
         {folderPickerOpen && availableFolders.length > 0 && (
-          <div className="flk-row flk-wrap" style={{ gap: 5 }}>
+          <div className="flk-row flk-wrap" style={{ gap: 4 }}>
             {availableFolders.map((f) => {
               const active = savedFolderIds.includes(f.id);
               return (
@@ -388,10 +384,9 @@ export function AdDetailView({
                   className={`flk-pill flk-pill-btn${
                     active ? " flk-pill-accent" : ""
                   }`}
-                  style={{ padding: "4px 9px" }}
                   onClick={() => void toggleFolder(f.id, f.name)}
                 >
-                  {active && <IconCheck size={11} />}
+                  {active && <IconCheck size={10} />}
                   <span>{f.name}</span>
                 </button>
               );

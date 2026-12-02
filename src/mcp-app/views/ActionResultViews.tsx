@@ -41,15 +41,15 @@ export function ActionResultViews({
   if (payload.view === "folder_action") {
     const label =
       payload.action === "created"
-        ? `Mappe "${payload.folder?.name}" oprettet`
+        ? `Mappe “${payload.folder?.name}” oprettet`
         : payload.action === "updated"
-          ? `Mappe "${payload.folder?.name}" opdateret`
+          ? `Mappe “${payload.folder?.name}” opdateret`
           : "Mappe slettet";
 
     return (
       <div className="flk-notice flk-between flk-wrap">
-        <div className="flk-row" style={{ gap: 7 }}>
-          <IconCheck size={13} />
+        <div className="flk-row" style={{ gap: 6 }}>
+          <IconCheck size={12} />
           <span style={{ fontWeight: 500 }}>{label}</span>
         </div>
         {payload.folder && payload.action !== "deleted" && (
@@ -73,12 +73,12 @@ export function ActionResultViews({
     return (
       <div className="flk-stack">
         <div className="flk-notice flk-between flk-wrap">
-          <div className="flk-row" style={{ gap: 7 }}>
-            <IconCheck size={13} />
+          <div className="flk-row" style={{ gap: 6 }}>
+            <IconCheck size={12} />
             <span style={{ fontWeight: 500 }}>
               {payload.action === "add"
-                ? `Gemt i "${payload.folder.name}"`
-                : `Fjernet fra "${payload.folder.name}"`}
+                ? `Gemt i “${payload.folder.name}”`
+                : `Fjernet fra “${payload.folder.name}”`}
             </span>
           </div>
           <button
@@ -94,8 +94,8 @@ export function ActionResultViews({
           </button>
         </div>
         {payload.ad && (
-          <div style={{ maxWidth: 230 }}>
-            <AdCardItem ad={payload.ad} ctx={ctx} />
+          <div style={{ maxWidth: 175 }}>
+            <AdCardItem ad={payload.ad} rank={1} ctx={ctx} />
           </div>
         )}
       </div>
@@ -104,10 +104,10 @@ export function ActionResultViews({
 
   if (payload.view === "notes_action") {
     return (
-      <div className="flk-stack" style={{ gap: 8 }}>
+      <div className="flk-stack" style={{ gap: 6 }}>
         <div className="flk-notice flk-between">
-          <div className="flk-row" style={{ gap: 7 }}>
-            <IconCheck size={13} />
+          <div className="flk-row" style={{ gap: 6 }}>
+            <IconCheck size={12} />
             <span style={{ fontWeight: 500 }}>Noter opdateret</span>
           </div>
           <button
@@ -121,12 +121,12 @@ export function ActionResultViews({
           </button>
         </div>
         {payload.user_notes && (
-          <div style={{ fontSize: 12, whiteSpace: "pre-wrap" }}>
+          <div style={{ fontSize: 11.5, whiteSpace: "pre-wrap" }}>
             {payload.user_notes}
           </div>
         )}
         {payload.tags.length > 0 && (
-          <div className="flk-row flk-wrap" style={{ gap: 5 }}>
+          <div className="flk-row flk-wrap" style={{ gap: 4 }}>
             {payload.tags.map((t) => (
               <span key={t} className="flk-pill">
                 #{t}
@@ -141,47 +141,47 @@ export function ActionResultViews({
   if (payload.view === "lp_audit") {
     const a = payload.audit;
     return (
-      <div className="flk-stack" style={{ gap: 10 }}>
+      <div className="flk-stack" style={{ gap: 8 }}>
         <div className="flk-between flk-wrap">
           <div className="flk-row flk-wrap" style={{ gap: 6 }}>
             <span className="flk-pill flk-pill-accent">{a.funnelType}</span>
-            <span className="flk-muted" style={{ fontSize: 11.5 }}>
+            <span className="flk-muted" style={{ fontSize: 11 }}>
               HTTP {a.httpStatus} · {a.responseMs} ms
             </span>
           </div>
           <button
             type="button"
             className="flk-link-btn"
-            style={{ fontSize: 11.5 }}
+            style={{ fontSize: 11 }}
             onClick={() => ctx.openLink(a.finalUrl)}
           >
             <span>{cleanHost(a.finalUrl)}</span>
-            <IconExternal size={11} />
+            <IconExternal size={10} />
           </button>
         </div>
 
-        <div className="flk-stack" style={{ gap: 4 }}>
+        <div className="flk-stack" style={{ gap: 3 }}>
           {a.title && (
-            <div style={{ fontWeight: 600, fontSize: 13.5 }}>{a.title}</div>
+            <div style={{ fontWeight: 600, fontSize: 13 }}>{a.title}</div>
           )}
           {a.h1 && a.h1 !== a.title && (
-            <div style={{ fontWeight: 500, fontSize: 12.5 }}>{a.h1}</div>
+            <div style={{ fontWeight: 500, fontSize: 12 }}>{a.h1}</div>
           )}
           {a.description && (
-            <div className="flk-muted" style={{ fontSize: 12 }}>
+            <div className="flk-muted flk-clamp-2" style={{ fontSize: 11.5 }}>
               {a.description}
             </div>
           )}
           {a.price && (
-            <div style={{ fontWeight: 600, fontSize: 12.5 }}>
+            <div style={{ fontWeight: 600, fontSize: 12 }}>
               {a.price} {a.currency || ""}
             </div>
           )}
         </div>
 
         {a.conversionSignals.length > 0 && (
-          <div className="flk-row flk-wrap" style={{ gap: 5 }}>
-            {a.conversionSignals.map((sig) => (
+          <div className="flk-row flk-wrap" style={{ gap: 4 }}>
+            {a.conversionSignals.slice(0, 8).map((sig) => (
               <span key={sig} className="flk-pill">
                 {sig}
               </span>
@@ -194,15 +194,15 @@ export function ActionResultViews({
 
   if (payload.view === "transcript") {
     return (
-      <div className="flk-stack" style={{ gap: 10 }}>
+      <div className="flk-stack" style={{ gap: 8 }}>
         {payload.hook && (
-          <div className="flk-stack" style={{ gap: 4 }}>
+          <div className="flk-stack" style={{ gap: 3 }}>
             <span className="flk-section-label">0–3s Hook</span>
             <div className="flk-quote">“{payload.hook}”</div>
           </div>
         )}
 
-        <div className="flk-stack" style={{ gap: 4 }}>
+        <div className="flk-stack" style={{ gap: 3 }}>
           <div className="flk-between">
             <span className="flk-section-label">
               Transskription
@@ -215,13 +215,13 @@ export function ActionResultViews({
                 title="Kopier transskription"
                 onClick={() => void copy(payload.transcript)}
               >
-                {copied ? <IconCheck size={12} /> : <IconCopy size={12} />}
+                {copied ? <IconCheck size={11} /> : <IconCopy size={11} />}
               </button>
               {payload.ad_id && (
                 <button
                   type="button"
                   className="flk-link-btn"
-                  style={{ fontSize: 11.5 }}
+                  style={{ fontSize: 11 }}
                   onClick={() =>
                     void ctx.callTool("get_ad_details", {
                       ad_id: payload.ad_id!,
@@ -235,8 +235,8 @@ export function ActionResultViews({
           </div>
           <div
             style={{
-              fontSize: 12.5,
-              lineHeight: 1.55,
+              fontSize: 12,
+              lineHeight: 1.5,
               whiteSpace: "pre-wrap",
               color: "var(--flk-text-sub)",
             }}
@@ -250,9 +250,9 @@ export function ActionResultViews({
 
   if (payload.view === "scout_result") {
     return (
-      <div className="flk-stack" style={{ gap: 14 }}>
+      <div className="flk-stack" style={{ gap: 11 }}>
         <div className="flk-between flk-wrap">
-          <div className="flk-row" style={{ gap: 10, minWidth: 0 }}>
+          <div className="flk-row" style={{ gap: 8, minWidth: 0 }}>
             <BrandAvatar
               name={payload.brand.name}
               logoUrl={payload.brand.logo_url}
@@ -260,10 +260,10 @@ export function ActionResultViews({
               color={payload.brand.avatar_color}
             />
             <div style={{ minWidth: 0 }}>
-              <div style={{ fontWeight: 600, fontSize: 15 }}>
+              <div style={{ fontWeight: 600, fontSize: 14 }}>
                 {payload.brand.name}
               </div>
-              <div className="flk-muted" style={{ fontSize: 11.5 }}>
+              <div className="flk-muted" style={{ fontSize: 11 }}>
                 {cleanHost(payload.brand.website_url)} · {payload.brand.market}
               </div>
             </div>
@@ -281,7 +281,7 @@ export function ActionResultViews({
                 })
               }
             >
-              <IconPlus size={12} />
+              <IconPlus size={11} />
               <span>Gem i Flake</span>
             </button>
           ) : (
@@ -307,9 +307,9 @@ export function ActionResultViews({
             </span>
           </div>
           <div className="flk-kpi-item">
-            <span className="flk-kpi-label">Est. Revenue/md</span>
+            <span className="flk-kpi-label">Est. Rev/md</span>
             <span className="flk-kpi-val">
-              {payload.brand.formatted_monthly_revenue}
+              {payload.brand.formatted_monthly_revenue.replace(/\/md$/i, "")}
             </span>
           </div>
           <div className="flk-kpi-item">
@@ -329,7 +329,7 @@ export function ActionResultViews({
 
         {payload.sample_ads.length > 0 && (
           <div className="flk-ads-grid">
-            {payload.sample_ads.map((ad, idx) => (
+            {payload.sample_ads.slice(0, 6).map((ad, idx) => (
               <AdCardItem key={ad.id} ad={ad} rank={idx + 1} ctx={ctx} />
             ))}
           </div>
@@ -349,7 +349,7 @@ export function ActionResultViews({
           <button
             type="button"
             className="flk-link-btn"
-            style={{ fontSize: 11.5 }}
+            style={{ fontSize: 11 }}
             onClick={() =>
               void ctx.callTool("get_folder_ads", {
                 folder_id: payload.folder!.id,

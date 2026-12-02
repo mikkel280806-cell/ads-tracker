@@ -156,7 +156,7 @@ export function FlakeApp() {
   }, []);
 
   useEffect(() => {
-    const app = new App({ name: "Flake", version: "2.0.0" });
+    const app = new App({ name: "Flake", version: "2.1.0" });
     appRef.current = app;
 
     const applyHostCtx = (ctx: ReturnType<App["getHostContext"]>) => {

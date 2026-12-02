@@ -16,18 +16,18 @@ export function ShopDetailView({
   folders?: McpFolder[];
   ctx: AppActionsContext;
 }) {
-  const techPills = [...shop.pixels, ...shop.shopify_apps].slice(0, 8);
+  const techPills = [...shop.pixels, ...shop.shopify_apps].slice(0, 6);
   const revLabel =
     shop.revenue_estimate.formatted_revenue &&
     shop.revenue_estimate.formatted_revenue !== "—"
-      ? shop.revenue_estimate.formatted_revenue
+      ? shop.revenue_estimate.formatted_revenue.replace(/\/md$/i, "")
       : "—";
 
   return (
-    <div className="flk-stack" style={{ gap: 14 }}>
+    <div className="flk-stack" style={{ gap: 11 }}>
       {/* Compact Header */}
       <div className="flk-between flk-wrap">
-        <div className="flk-row" style={{ gap: 10, minWidth: 0 }}>
+        <div className="flk-row" style={{ gap: 8, minWidth: 0 }}>
           <BrandAvatar
             name={shop.name}
             logoUrl={shop.logo_url}
@@ -37,8 +37,9 @@ export function ShopDetailView({
           <div style={{ minWidth: 0 }}>
             <div className="flk-row" style={{ gap: 6 }}>
               <span
+                className="flk-truncate"
                 style={{
-                  fontSize: 15.5,
+                  fontSize: 14,
                   fontWeight: 600,
                   letterSpacing: "-0.02em",
                 }}
@@ -51,7 +52,7 @@ export function ShopDetailView({
               <button
                 type="button"
                 className="flk-link-btn"
-                style={{ fontSize: 11.5 }}
+                style={{ fontSize: 11 }}
                 onClick={() => ctx.openLink(shop.website_url)}
               >
                 <span>{cleanHost(shop.website_url)}</span>
@@ -65,11 +66,11 @@ export function ShopDetailView({
           <button
             type="button"
             className="flk-link-btn"
-            style={{ fontSize: 11.5 }}
+            style={{ fontSize: 11 }}
             onClick={() => ctx.openLink(shop.meta_ad_library_url!)}
           >
             <span>Meta Library</span>
-            <IconExternal size={11} />
+            <IconExternal size={10} />
           </button>
         )}
       </div>
@@ -83,7 +84,7 @@ export function ShopDetailView({
           </span>
         </div>
         <div className="flk-kpi-item">
-          <span className="flk-kpi-label">Est. Revenue/md</span>
+          <span className="flk-kpi-label">Est. Rev/md</span>
           <span className="flk-kpi-val">{revLabel}</span>
         </div>
         <div className="flk-kpi-item">
@@ -100,11 +101,11 @@ export function ShopDetailView({
         </div>
       </div>
 
-      {/* Compact Offer Stack + Tech Pills (max 8) */}
+      {/* Compact 1-liner Offer Stack + Top Tech */}
       {(shop.offer_strategy.primary_stack || techPills.length > 0) && (
-        <div className="flk-stack" style={{ gap: 7 }}>
+        <div className="flk-stack" style={{ gap: 5 }}>
           {shop.offer_strategy.primary_stack && (
-            <div style={{ fontSize: 12 }}>
+            <div className="flk-truncate" style={{ fontSize: 11.5 }}>
               <span className="flk-muted">Offer stack: </span>
               <span style={{ fontWeight: 500 }}>
                 {shop.offer_strategy.primary_stack}
@@ -112,7 +113,7 @@ export function ShopDetailView({
             </div>
           )}
           {techPills.length > 0 && (
-            <div className="flk-row flk-wrap" style={{ gap: 5 }}>
+            <div className="flk-row flk-wrap" style={{ gap: 4 }}>
               {techPills.map((item) => (
                 <span key={item} className="flk-pill">
                   {item}
@@ -123,21 +124,21 @@ export function ShopDetailView({
         </div>
       )}
 
-      {/* Top Ad / Video Cards */}
+      {/* Compact 3-col Portrait Strip of Top Ads */}
       {shop.top_5_ads.length > 0 && (
-        <div className="flk-stack" style={{ gap: 8 }}>
+        <div className="flk-stack" style={{ gap: 6 }}>
           <div className="flk-between">
             <span className="flk-section-label">Top Ads</span>
             {shop.active_ads_count > shop.top_5_ads.length && (
               <button
                 type="button"
                 className="flk-link-btn"
-                style={{ fontSize: 11.5 }}
+                style={{ fontSize: 11 }}
                 onClick={() =>
                   void ctx.callTool("search_ads", {
                     brand: shop.id,
                     sort_by: "top",
-                    limit: 10,
+                    limit: 8,
                   })
                 }
               >

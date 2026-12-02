@@ -90,3 +90,37 @@ export function IconPlus({ className, size = 12 }: IconProps) {
     </svg>
   );
 }
+
+export function IconPlay({ className, size = 14 }: IconProps) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="currentColor"
+      className={className}
+      aria-hidden="true"
+    >
+      <path d="M8 5.14v13.72a1 1 0 0 0 1.52.85l10.86-6.86a1 1 0 0 0 0-1.7L9.52 4.29A1 1 0 0 0 8 5.14z" />
+    </svg>
+  );
+}
+
+export function IconFlakeMark({ className, size = 13 }: IconProps) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 20 20"
+      fill="none"
+      className={className}
+      aria-hidden="true"
+    >
+      <rect width="20" height="20" rx="5" fill="#0027eb" />
+      <path
+        d="M10 4.2L11.4 8.6L15.8 10L11.4 11.4L10 15.8L8.6 11.4L4.2 10L8.6 8.6L10 4.2Z"
+        fill="#ffffff"
+      />
+    </svg>
+  );
+}

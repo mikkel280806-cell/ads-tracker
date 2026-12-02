@@ -11,6 +11,7 @@ Dette dokument beskriver adskillelsen mellem **Flake-appen + MCP-serveren** på 
 | `tryflake.com` & `www.tryflake.com` | Marketing landing page | **Framer** (A-records / CNAME fra Framer) |
 | `app.tryflake.com` | Flake Web App + PWA (`main`) | **Vercel** (`mikkel7/flake`) |
 | `app.tryflake.com/mcp` | Flake MCP Server (Streamable HTTP) | **Vercel** (samme projekt, `/api/mcp` alias) |
+| `app.tryflake.com/mcp/skill.md` | Installerbart Flake MCP `SKILL.md` playbook (`text/markdown`) | **Vercel** |
 | `mcp.tryflake.com` *(valgfri)* | Dedikeret MCP-subdomæne (rewrites til `/api/mcp`) | **Vercel** |
 
 ---
@@ -65,11 +66,12 @@ Når du laver landing pagen i Framer:
 }
 ```
 
-### Tilgængelige MCP Tools (18 stk. + Interaktive MCP Apps Artifacts)
+### Tilgængelige MCP Tools, Skills & Indekseret Søgning (v2.1.0)
 
-Flake MCP Server v2.0.0 implementerer **MCP Apps (SEP-1865)** via UI-ressourcen `ui://flake/app.html` (`text/html;profile=mcp-app`) samt en SSRF-sikret `/api/media-proxy` rute, så alle 18 tools kan rendere interaktive artifacts (shops, video-ads, leaderboards, hooks, sammenligninger, mapper og live actions) direkte i Claude, ChatGPT og Antigravity.
+Flake MCP Server v2.1.0 implementerer **MCP Apps (SEP-1865)** via UI-ressourcen `ui://flake/app.html` (`text/html;profile=mcp-app`), **Postgres-indekseret fuldtekstsøgning & brand-velocity RPC'er** (hurtige, token-slanke LLM-svar med small-batch defaults i stedet for fulde tabel-scans) samt en SSRF-sikret `/api/media-proxy` rute.
 
+- **Installerbart `SKILL.md` endpoint:** `https://app.tryflake.com/mcp/skill.md` (kanonisk kilde i `docs/flake-mcp-skill/SKILL.md` til Claude Projects, Claude Code og Antigravity)
 - **Read & Intelligence (11):** `open_flake_workspace`, `get_catalog_overview`, `list_shops`, `get_shop_intelligence`, `search_ads`, `get_winning_ads_leaderboard`, `get_ad_details`, `get_shop_hooks_and_funnels`, `compare_shops`, `list_folders`, `get_folder_ads`
 - **Actions & Workspace (7):** `manage_folder`, `save_ad_to_folder`, `update_ad_notes`, `audit_landing_page`, `transcribe_ad_video`, `scout_brand`, `import_ad_link`
-- **Resources (3):** `ui://flake/app.html`, `flake://catalog/summary`, `flake://folders`
-- **Prompts (2):** `creative-brief-from-competitor`, `winning-hooks-research`
+- **Resources (5):** `ui://flake/app.html`, `flake://skills/playbook`, `flake://skills/creative-research`, `flake://catalog/summary`, `flake://folders`
+- **Indbyggede MCP Skills / Prompts (6):** `find-winning-ads`, `spy-competitor`, `hook-research`, `creative-brief`, `compare-brands`, `save-to-swipefile`

@@ -1,38 +1,42 @@
 import React, { useState } from "react";
 import {
-  medalStyle,
+  pad2,
   type AppActionsContext,
   type McpAdSummary,
   type McpFolder,
 } from "../types";
-import { IconExternal } from "../icons";
+import { IconFlakeMark, IconPlay } from "../icons";
 
 export function BrandAvatar({
   name,
   logoUrl,
   initials,
   color,
+  round = false,
 }: {
   name: string;
   logoUrl?: string | null;
   initials?: string;
   color?: string;
+  round?: boolean;
 }) {
   const [failed, setFailed] = useState(false);
+  const shapeClass = round ? " flk-avatar-round" : "";
+
   if (logoUrl && !failed) {
     return (
       <img
         src={logoUrl}
         alt={name}
-        className="flk-avatar"
+        className={`flk-avatar${shapeClass}`}
         onError={() => setFailed(true)}
       />
     );
   }
   return (
     <span
-      className="flk-avatar-fallback"
-      style={{ backgroundColor: color || "#0027eb" }}
+      className={`flk-avatar-fallback${shapeClass}`}
+      style={{ backgroundColor: color || "#18181b" }}
     >
       {(initials || name.slice(0, 2)).toUpperCase()}
     </span>
@@ -49,117 +53,125 @@ export function AdCardItem({
   folders?: McpFolder[];
   ctx: AppActionsContext;
 }) {
+  const [playing, setPlaying] = useState(false);
   const [videoFailed, setVideoFailed] = useState(false);
+  const [imgFailed, setImgFailed] = useState(false);
+
   const displayRank = rank ?? ad.brand_rank ?? null;
-  const medal = medalStyle(displayRank);
-
-  const metaParts: string[] = [];
-  if (ad.active_days > 0) metaParts.push(`${ad.active_days}d`);
-  if (ad.duplicated_count > 1) metaParts.push(`${ad.duplicated_count}x`);
-
-  const externalUrl = ad.external_ad_id
-    ? `https://www.facebook.com/ads/library/?id=${encodeURIComponent(ad.external_ad_id)}`
-    : ad.source_url || ad.landing_page_url || "";
-
-  const displayTitle = ad.hook_0_3s
-    ? `“${ad.hook_0_3s}”`
-    : ad.headline || ad.primary_text_preview || "Meta Ad";
+  const isPlayableVideo =
+    ad.media_type === "video" && Boolean(ad.media_url) && !videoFailed;
+  const thumbSrc = !imgFailed ? ad.thumbnail_url || "" : "";
+  const fallbackImgSrc =
+    !imgFailed && !isPlayableVideo && ad.media_type !== "video"
+      ? ad.media_url || ""
+      : "";
 
   const openDetail = () => {
     void ctx.callTool("get_ad_details", { ad_id: ad.id });
   };
 
+  const handleMediaClick = () => {
+    if (isPlayableVideo && !playing) {
+      setPlaying(true);
+      return;
+    }
+    if (!isPlayableVideo) {
+      openDetail();
+    }
+  };
+
   return (
     <article className="flk-ad-card">
-      <div className="flk-ad-media">
-        {ad.media_type === "video" && ad.media_url && !videoFailed ? (
+      <div className="flk-ad-frame">
+        {playing && isPlayableVideo ? (
           <video
             src={ad.media_url}
-            poster={ad.thumbnail_url || undefined}
+            poster={thumbSrc || undefined}
             controls
+            autoPlay
             playsInline
-            preload="metadata"
-            onError={() => setVideoFailed(true)}
+            className="flk-ad-video-playing"
+            onError={() => {
+              setVideoFailed(true);
+              setPlaying(false);
+            }}
           />
-        ) : ad.thumbnail_url || (!videoFailed && ad.media_url) ? (
+        ) : thumbSrc ? (
           <img
-            src={ad.thumbnail_url || ad.media_url}
+            src={thumbSrc}
             alt={ad.headline || ad.brand_name}
             loading="lazy"
-            className="flk-ad-media-clickable"
+            className="flk-ad-img flk-ad-clickable"
+            onClick={handleMediaClick}
+            onError={() => setImgFailed(true)}
+          />
+        ) : isPlayableVideo ? (
+          <div
+            className="flk-ad-clickable"
+            style={{ width: "100%", height: "100%" }}
+            onClick={handleMediaClick}
+          >
+            <video
+              src={ad.media_url}
+              preload="metadata"
+              playsInline
+              muted
+              className="flk-ad-video-poster"
+              onError={() => setVideoFailed(true)}
+            />
+          </div>
+        ) : fallbackImgSrc ? (
+          <img
+            src={fallbackImgSrc}
+            alt={ad.headline || ad.brand_name}
+            loading="lazy"
+            className="flk-ad-img flk-ad-clickable"
             onClick={openDetail}
+            onError={() => setImgFailed(true)}
           />
         ) : (
-          <div
-            className="flk-ad-media-clickable"
-            onClick={openDetail}
-            style={{
-              height: "100%",
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "center",
-              color: "rgba(255,255,255,0.45)",
-              fontSize: 11.5,
-            }}
-          >
+          <div className="flk-ad-empty" onClick={openDetail}>
             Ingen preview
           </div>
         )}
 
-        {displayRank != null && displayRank > 0 && (
-          <span
-            className={`flk-media-pill flk-media-pill-left${
-              medal ? ` flk-media-pill-${medal}` : ""
-            }`}
+        {/* Crisp white 01 / 02 / 03 corner badge */}
+        {displayRank != null && displayRank > 0 && !playing && (
+          <span className="flk-ad-index">{pad2(displayRank)}</span>
+        )}
+
+        {/* Centered translucent frosted Play button for videos before playing */}
+        {isPlayableVideo && !playing && (
+          <button
+            type="button"
+            className="flk-play-btn"
+            aria-label={`Afspil video fra ${ad.brand_name}`}
+            onClick={(e) => {
+              e.stopPropagation();
+              setPlaying(true);
+            }}
           >
-            #{displayRank}
-          </span>
+            <IconPlay size={15} />
+          </button>
         )}
 
-        {metaParts.length > 0 && (
-          <span className="flk-media-pill flk-media-pill-right">
-            {metaParts.join(" · ")}
-          </span>
+        {/* Subtle 1-line bottom gradient micro-strip (click -> ad details) */}
+        {!playing && (
+          <button
+            type="button"
+            className="flk-ad-micro"
+            onClick={(e) => {
+              e.stopPropagation();
+              openDetail();
+            }}
+            title={`Se detaljer for ${ad.brand_name}`}
+          >
+            <span className="flk-ad-micro-brand">{ad.brand_name}</span>
+            {ad.active_days > 0 && (
+              <span className="flk-ad-micro-days">{ad.active_days}d</span>
+            )}
+          </button>
         )}
-
-        {ad.carousel_cards_count && ad.carousel_cards_count > 1 ? (
-          <span className="flk-media-pill flk-media-pill-bottom">
-            1/{ad.carousel_cards_count}
-          </span>
-        ) : null}
-      </div>
-
-      <div
-        className="flk-ad-footer"
-        role="button"
-        tabIndex={0}
-        onClick={openDetail}
-        onKeyDown={(e) => {
-          if (e.key === "Enter" || e.key === " ") {
-            e.preventDefault();
-            openDetail();
-          }
-        }}
-      >
-        <div className="flk-ad-brand-row">
-          <span className="flk-ad-brand">{ad.brand_name}</span>
-          {externalUrl && (
-            <button
-              type="button"
-              className="flk-icon-btn"
-              title="Åbn i Meta Ad Library"
-              aria-label="Åbn eksternt link"
-              onClick={(e) => {
-                e.stopPropagation();
-                ctx.openLink(externalUrl);
-              }}
-            >
-              <IconExternal size={11} />
-            </button>
-          )}
-        </div>
-
-        <div className="flk-ad-title">{displayTitle}</div>
       </div>
     </article>
   );
@@ -196,12 +208,29 @@ export function AdsView({
   folder?: McpFolder;
   ctx: AppActionsContext;
 }) {
-  const showCaption = Boolean(folder) || totalMatched > limit;
-  const hasMore = mode !== "folder_ads" && offset + ads.length < totalMatched;
+  const effectiveLimit = Math.min(15, Math.max(1, limit || 8));
+  const hasMore =
+    mode === "leaderboard"
+      ? ads.length < totalMatched && ads.length < 15
+      : mode !== "folder_ads" && offset + ads.length < totalMatched;
+  const hasPrev = mode === "ads" && offset > 0;
 
-  const captionText = folder
-    ? `${folder.name} · ${ads.length} annoncer`
-    : `${resolvedBrand?.name ? `${resolvedBrand.name} · ` : ""}${ads.length} af ${totalMatched.toLocaleString("da-DK")} annoncer`;
+  const contextLabel = folder
+    ? folder.name
+    : filters.query
+      ? `“${filters.query}”`
+      : resolvedBrand?.name
+        ? resolvedBrand.name
+        : filters.brand
+          ? filters.brand
+          : mode === "leaderboard"
+            ? "Top winning ads"
+            : "Ads";
+
+  const countLabel =
+    totalMatched > ads.length
+      ? `${offset + 1}–${offset + ads.length} of ${totalMatched.toLocaleString("da-DK")} results`
+      : `${ads.length} ${ads.length === 1 ? "result" : "results"}`;
 
   const loadMore = () => {
     if (mode === "leaderboard") {
@@ -211,14 +240,14 @@ export function AdsView({
           brand: resolvedBrand?.id || filters.brand || undefined,
           market: filters.market || "ALL",
           media_type: filters.media_type || "all",
-          limit: Math.min(50, Math.max(ads.length, limit || 10) + 10),
+          limit: Math.min(15, Math.max(ads.length, effectiveLimit) + 7),
         },
         { pushHistory: false }
       );
       return;
     }
 
-    const canExpandInPlace = offset === 0 && ads.length < 50;
+    const canExpandInPlace = offset === 0 && ads.length < 15;
     void ctx.callTool(
       "search_ads",
       {
@@ -230,8 +259,27 @@ export function AdsView({
         dedicated_lp_only: filters.dedicated_lp_only || undefined,
         sort_by: filters.sort_by || "top",
         folder_id: filters.folder_id || undefined,
-        limit: canExpandInPlace ? Math.min(50, ads.length + 10) : limit || 12,
+        limit: canExpandInPlace ? Math.min(15, ads.length + 7) : effectiveLimit,
         offset: canExpandInPlace ? 0 : offset + ads.length,
+      },
+      { pushHistory: false }
+    );
+  };
+
+  const loadPrev = () => {
+    void ctx.callTool(
+      "search_ads",
+      {
+        query: filters.query || undefined,
+        brand: resolvedBrand?.id || filters.brand || undefined,
+        market: filters.market || undefined,
+        media_type: filters.media_type || undefined,
+        scaled_only: filters.scaled_only || undefined,
+        dedicated_lp_only: filters.dedicated_lp_only || undefined,
+        sort_by: filters.sort_by || "top",
+        folder_id: filters.folder_id || undefined,
+        limit: effectiveLimit,
+        offset: Math.max(0, offset - effectiveLimit),
       },
       { pushHistory: false }
     );
@@ -239,10 +287,15 @@ export function AdsView({
 
   return (
     <div className="flk-stack">
-      {showCaption && <div className="flk-caption">{captionText}</div>}
+      <div className="flk-context-head">
+        <IconFlakeMark size={13} />
+        <span className="flk-context-title">{contextLabel}</span>
+        <span className="flk-context-sep">•</span>
+        <span className="flk-context-meta">{countLabel}</span>
+      </div>
 
       {ads.length === 0 ? (
-        <div className="flk-caption" style={{ padding: "12px 2px" }}>
+        <div className="flk-caption" style={{ padding: "8px 2px" }}>
           Ingen annoncer fundet.
         </div>
       ) : (
@@ -258,16 +311,18 @@ export function AdsView({
         </div>
       )}
 
-      {hasMore && (
+      {(hasPrev || hasMore) && (
         <div className="flk-more-wrap">
-          <button
-            type="button"
-            className="flk-pill flk-pill-btn"
-            style={{ padding: "5px 14px" }}
-            onClick={loadMore}
-          >
-            Vis flere
-          </button>
+          {hasPrev && (
+            <button type="button" className="flk-more-btn" onClick={loadPrev}>
+              ← Forrige
+            </button>
+          )}
+          {hasMore && (
+            <button type="button" className="flk-more-btn" onClick={loadMore}>
+              Vis flere
+            </button>
+          )}
         </div>
       )}
     </div>

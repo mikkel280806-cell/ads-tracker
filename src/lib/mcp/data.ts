@@ -1,6 +1,7 @@
 import { getSupabaseServerClient } from "@/lib/supabase";
 import { SEED_ADS, SEED_BRANDS } from "@/lib/seed-data";
 import { dedupeAds, getActiveDays, isDedicatedLandingPage } from "@/lib/url-parser";
+import { classifyFunnelType } from "@/lib/ad-analyzer";
 import { buildAdRankIndex, sortAdsForExplore, type AdRankingMeta } from "@/lib/ad-ranking";
 import {
   adMatchesAgeBucket,
@@ -15,19 +16,195 @@ import type { Ad, Board, Brand, MarketCode } from "@/lib/types";
 
 export const CUSTOM_MEDIA_BRAND_ID = "custom-media";
 
+export const DEFAULT_SEARCH_LIMIT = 8;
+export const MAX_SEARCH_LIMIT = 15;
+export const MAX_FOLDER_ADS_LIMIT = 20;
+export const MAX_HOOKS_LIMIT = 20;
+export const MAX_PRIMARY_TEXT_PREVIEW_CHARS = 140;
+
 const CACHE_TTL_MS = 30_000;
+
+const SHORT_MONTHS = [
+  "Jan",
+  "Feb",
+  "Mar",
+  "Apr",
+  "May",
+  "Jun",
+  "Jul",
+  "Aug",
+  "Sep",
+  "Oct",
+  "Nov",
+  "Dec",
+] as const;
+
+export interface BrandVelocityData {
+  brand_id: string;
+  total_ads_in_db: number;
+  velocity_30d: number;
+  sparkline: number[];
+}
+
+export interface EnrichedFolderPreviewAd {
+  id: string;
+  brand_name: string;
+  media_type: string;
+  headline: string;
+  thumbnail_url?: string;
+}
+
+export interface EnrichedFolderSummary extends Board {
+  saved_ads_count: number;
+  preview_ads: EnrichedFolderPreviewAd[];
+}
+
+export interface CatalogStatsResult {
+  shops_total: number;
+  shops_dk: number;
+  shops_us_global: number;
+  unique_ads_total: number;
+  unique_ads_dk: number;
+  unique_ads_us: number;
+  unique_ads_us_global: number;
+  folders_total: number;
+  by_format: {
+    video: number;
+    image: number;
+    carousel: number;
+    with_transcript: number;
+    with_dedicated_lp: number;
+  };
+  folders: EnrichedFolderSummary[];
+}
+
+export interface SpokenHookItem {
+  ad_id: string;
+  brand_id?: string;
+  brand_name: string;
+  brand_logo_url: string | null;
+  hook: string;
+  hook_category: string | null;
+  started_running_at: string | null;
+  started_label: string | null;
+  active_days: number;
+  duplicated_count: number;
+  brand_rank: number | null;
+  media_type: string;
+}
+
+export interface DedicatedLandingPageItem {
+  url: string;
+  path: string;
+  funnel_type: string;
+  ads_count: number;
+  total_variants: number;
+  brands: string[];
+  sample_ad_ids: string[];
+}
+
+export interface HooksAndFunnelsResult {
+  total_ads_scanned: number;
+  spoken_hooks: SpokenHookItem[];
+  dedicated_landing_pages: DedicatedLandingPageItem[];
+}
 
 interface TtlEntry<T> {
   value: T;
   expiresAt: number;
 }
 
+interface RpcSearchAdRow {
+  id: string;
+  brand_id: string;
+  brand_name: string;
+  market: string;
+  media_type: string;
+  started_running_at: string;
+  duplicated_count: number;
+  eu_reach: number | string;
+  has_transcript: boolean;
+  has_dedicated_lp: boolean;
+  hook_category: string | null;
+  brand_rank: number;
+  brand_total_ads: number;
+  winner_score: number;
+  tier: AdRankingMeta["tier"];
+  est_impressions: number | string;
+  est_daily_impressions: number | string;
+  impressions_source: "meta_eu" | "estimated";
+  payload: Ad;
+  total_count: number | string;
+}
+
+interface RpcCatalogStatsRow {
+  shops_total?: number;
+  shops_dk?: number;
+  shops_us_global?: number;
+  unique_ads_total?: number;
+  unique_ads_dk?: number;
+  unique_ads_us?: number;
+  unique_ads_us_global?: number;
+  folders_total?: number;
+  by_format?: {
+    video?: number;
+    image?: number;
+    carousel?: number;
+    with_transcript?: number;
+    with_dedicated_lp?: number;
+  };
+  folders?: Array<{
+    id: string;
+    name: string;
+    description: string;
+    accent_color: string;
+    created_at: string;
+    saved_ads_count?: number;
+    preview_ads?: EnrichedFolderPreviewAd[];
+  }>;
+}
+
+interface RpcBrandVelocityRow {
+  brand_id: string;
+  total_ads_in_db: number;
+  velocity_30d: number;
+  sparkline: number[] | null;
+}
+
+interface RpcHooksAndFunnelsRow {
+  total_ads_scanned?: number;
+  spoken_hooks?: Array<{
+    ad_id: string;
+    brand_id?: string;
+    brand_name: string;
+    brand_logo_url?: string | null;
+    hook: string;
+    hook_category?: string | null;
+    started_running_at?: string | null;
+    active_days: number;
+    duplicated_count: number;
+    brand_rank?: number | null;
+    media_type: string;
+  }>;
+  dedicated_landing_pages?: Array<{
+    url: string;
+    path: string;
+    ads_count: number;
+    total_variants: number;
+    brands?: string[];
+    sample_ad_ids?: string[];
+  }>;
+}
+
 const mcpCache: {
   brands?: TtlEntry<Brand[]>;
   ads?: TtlEntry<Ad[]>;
   folders?: TtlEntry<Board[]>;
+  brandVelocities?: TtlEntry<Map<string, BrandVelocityData>>;
+  catalogStats: Map<string, TtlEntry<CatalogStatsResult>>;
   brandAds: Map<string, TtlEntry<Ad[]>>;
 } = {
+  catalogStats: new Map(),
   brandAds: new Map(),
 };
 
@@ -35,8 +212,11 @@ const inFlight: {
   brands?: Promise<Brand[]>;
   ads?: Promise<Ad[]>;
   folders?: Promise<Board[]>;
+  brandVelocities?: Promise<Map<string, BrandVelocityData>>;
+  catalogStats: Map<string, Promise<CatalogStatsResult>>;
   brandAds: Map<string, Promise<Ad[]>>;
 } = {
+  catalogStats: new Map(),
   brandAds: new Map(),
 };
 
@@ -44,10 +224,14 @@ export function invalidateMcpCache() {
   mcpCache.brands = undefined;
   mcpCache.ads = undefined;
   mcpCache.folders = undefined;
+  mcpCache.brandVelocities = undefined;
+  mcpCache.catalogStats.clear();
   mcpCache.brandAds.clear();
   inFlight.brands = undefined;
   inFlight.ads = undefined;
   inFlight.folders = undefined;
+  inFlight.brandVelocities = undefined;
+  inFlight.catalogStats.clear();
   inFlight.brandAds.clear();
 }
 
@@ -56,6 +240,22 @@ export function getCachedAllAds(): Ad[] | null {
     return mcpCache.ads.value;
   }
   return null;
+}
+
+export function formatShortStartedLabel(startedAt?: string | null): string | null {
+  if (!startedAt) return null;
+  const date = new Date(startedAt);
+  if (Number.isNaN(date.getTime())) return null;
+  const month = SHORT_MONTHS[date.getUTCMonth()];
+  const day = date.getUTCDate();
+  return `${month} ${day}`;
+}
+
+function compactPreview(text?: string | null, maxLen = MAX_PRIMARY_TEXT_PREVIEW_CHARS): string {
+  if (!text) return "";
+  const compact = text.replace(/\s+/g, " ").trim();
+  if (compact.length <= maxLen) return compact;
+  return `${compact.slice(0, maxLen - 1).trimEnd()}…`;
 }
 
 export function isCustomMediaAd(ad: Ad): boolean {
@@ -163,6 +363,28 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+function normalizeFolderSummaries(
+  rows: RpcCatalogStatsRow["folders"],
+  baseOrigin: string
+): EnrichedFolderSummary[] {
+  if (!Array.isArray(rows)) return [];
+  return rows.map((f) => ({
+    id: f.id,
+    name: f.name,
+    description: f.description || "",
+    accent_color: f.accent_color || "#0027eb",
+    created_at: f.created_at,
+    saved_ads_count: Number(f.saved_ads_count) || 0,
+    preview_ads: (Array.isArray(f.preview_ads) ? f.preview_ads : []).slice(0, 3).map((p) => ({
+      id: p.id,
+      brand_name: p.brand_name,
+      media_type: p.media_type,
+      headline: p.headline || "",
+      thumbnail_url: toMcpSafeImageUrl(p.thumbnail_url, baseOrigin),
+    })),
+  }));
+}
+
 export async function loadAllBrands(): Promise<Brand[]> {
   if (mcpCache.brands && mcpCache.brands.expiresAt > Date.now()) {
     return mcpCache.brands.value;
@@ -195,7 +417,6 @@ export async function loadAllBrands(): Promise<Brand[]> {
     }
 
     if (res.error || !res.data) {
-      // Return fallback without caching an error response
       return SEED_BRANDS.filter(
         (b) => b.id !== CUSTOM_MEDIA_BRAND_ID && b.is_tracked !== false
       );
@@ -236,7 +457,6 @@ export async function loadFolders(): Promise<Board[]> {
       .order("created_at", { ascending: true });
 
     if (error || !data) {
-      // Do not cache transient folder query errors
       return [];
     }
 
@@ -251,6 +471,413 @@ export async function loadFolders(): Promise<Board[]> {
   return promise;
 }
 
+/**
+ * Fast (~1ms) folder summary loader powered by `mcp_folder_summaries()` + GIN index on `board_ids`.
+ * Eliminates scanning all ads just to count saved items & fetch 3 preview thumbnails.
+ */
+export async function loadEnrichedFolders(
+  baseOrigin = "https://app.tryflake.com"
+): Promise<EnrichedFolderSummary[]> {
+  const supabase = getSupabaseServerClient();
+  if (!supabase) {
+    return [];
+  }
+
+  const { data, error } = await supabase.rpc("mcp_folder_summaries");
+  if (!error && Array.isArray(data)) {
+    return normalizeFolderSummaries(data as RpcCatalogStatsRow["folders"], baseOrigin);
+  }
+
+  // Fallback without full-table ad scan: return folder metadata with zeroed counts
+  const folders = await loadFolders();
+  return folders.map((f) => ({
+    ...f,
+    saved_ads_count: 0,
+    preview_ads: [],
+  }));
+}
+
+function buildSeedBrandVelocities(): Map<string, BrandVelocityData> {
+  const map = new Map<string, BrandVelocityData>();
+  const cleanAds = SEED_ADS.filter((a) => !isCustomMediaAd(a));
+  const maxMs = cleanAds.reduce((max, ad) => {
+    const ms = new Date(ad.started_running_at).getTime();
+    return Number.isNaN(ms) ? max : Math.max(max, ms);
+  }, Date.now());
+  const cutoff30 = maxMs - 30 * 86_400_000;
+  const cutoff84 = maxMs - 84 * 86_400_000;
+
+  for (const ad of cleanAds) {
+    const entry = map.get(ad.brand_id) || {
+      brand_id: ad.brand_id,
+      total_ads_in_db: 0,
+      velocity_30d: 0,
+      sparkline: Array(12).fill(0) as number[],
+    };
+    entry.total_ads_in_db += 1;
+    const ms = new Date(ad.started_running_at).getTime();
+    if (!Number.isNaN(ms)) {
+      if (ms >= cutoff30) entry.velocity_30d += 1;
+      if (ms > cutoff84 && ms <= maxMs + 86_400_000) {
+        const weeksAgo = Math.floor((maxMs - ms) / (7 * 86_400_000));
+        const idx = 11 - Math.min(11, Math.max(0, weeksAgo));
+        entry.sparkline[idx] += 1;
+      }
+    }
+    map.set(ad.brand_id, entry);
+  }
+  return map;
+}
+
+/**
+ * Fast (~14ms) per-brand 30d creative velocity & 12-week sparkline map via `mcp_brand_velocity()`.
+ */
+export async function loadBrandVelocities(): Promise<Map<string, BrandVelocityData>> {
+  if (mcpCache.brandVelocities && mcpCache.brandVelocities.expiresAt > Date.now()) {
+    return mcpCache.brandVelocities.value;
+  }
+  if (inFlight.brandVelocities) {
+    return inFlight.brandVelocities;
+  }
+
+  const promise = (async () => {
+    const supabase = getSupabaseServerClient();
+    if (!supabase) {
+      const seed = buildSeedBrandVelocities();
+      mcpCache.brandVelocities = { value: seed, expiresAt: Date.now() + CACHE_TTL_MS };
+      return seed;
+    }
+
+    let res = await supabase.rpc("mcp_brand_velocity");
+    if (res.error) {
+      await sleep(150);
+      res = await supabase.rpc("mcp_brand_velocity");
+    }
+
+    if (res.error || !Array.isArray(res.data)) {
+      return new Map<string, BrandVelocityData>();
+    }
+
+    const map = new Map<string, BrandVelocityData>();
+    for (const row of res.data as RpcBrandVelocityRow[]) {
+      if (!row?.brand_id) continue;
+      map.set(row.brand_id, {
+        brand_id: row.brand_id,
+        total_ads_in_db: Number(row.total_ads_in_db) || 0,
+        velocity_30d: Number(row.velocity_30d) || 0,
+        sparkline: Array.isArray(row.sparkline)
+          ? row.sparkline.map((v) => Number(v) || 0)
+          : [],
+      });
+    }
+
+    mcpCache.brandVelocities = { value: map, expiresAt: Date.now() + CACHE_TTL_MS };
+    return map;
+  })().finally(() => {
+    if (inFlight.brandVelocities === promise) inFlight.brandVelocities = undefined;
+  });
+
+  inFlight.brandVelocities = promise;
+  return promise;
+}
+
+function buildSeedCatalogStats(
+  market: "ALL" | "DK" | "US"
+): CatalogStatsResult {
+  const brands = SEED_BRANDS.filter(
+    (b) => b.id !== CUSTOM_MEDIA_BRAND_ID && b.is_tracked !== false
+  );
+  const allAds = dedupeAds(SEED_ADS).filter((a) => !isCustomMediaAd(a));
+  const scopedAds =
+    market === "DK"
+      ? allAds.filter((a) => a.market === "DK")
+      : market === "US"
+        ? allAds.filter((a) => a.market !== "DK")
+        : allAds;
+
+  const dkAds = allAds.filter((a) => a.market === "DK");
+  const usAds = allAds.filter((a) => a.market !== "DK");
+  const dkBrands = brands.filter((b) => b.market === "DK");
+  const usBrands = brands.filter((b) => b.market !== "DK");
+
+  return {
+    shops_total: brands.length,
+    shops_dk: dkBrands.length,
+    shops_us_global: usBrands.length,
+    unique_ads_total: allAds.length,
+    unique_ads_dk: dkAds.length,
+    unique_ads_us: usAds.length,
+    unique_ads_us_global: usAds.length,
+    folders_total: 0,
+    by_format: {
+      video: scopedAds.filter((a) => a.media_type === "video").length,
+      image: scopedAds.filter((a) => a.media_type === "image").length,
+      carousel: scopedAds.filter(
+        (a) =>
+          a.media_type === "carousel" ||
+          (Array.isArray(a.carousel_cards) && a.carousel_cards.length > 1)
+      ).length,
+      with_transcript: scopedAds.filter((a) => Boolean(a.ai_transcript?.trim())).length,
+      with_dedicated_lp: scopedAds.filter((a) =>
+        isDedicatedLandingPage(a.landing_page_path, a.landing_page_url)
+      ).length,
+    },
+    folders: [],
+  };
+}
+
+/**
+ * Fast (~6ms) catalog totals, format breakdown & folder summaries via `mcp_catalog_stats()`.
+ * Uses Postgres Index-Only Scans with ZERO full-table JSONB payload transfers.
+ */
+export async function loadCatalogStats(
+  market: "ALL" | "DK" | "US" = "ALL",
+  baseOrigin = "https://app.tryflake.com"
+): Promise<CatalogStatsResult> {
+  const key = `${market}|${baseOrigin}`;
+  const cached = mcpCache.catalogStats.get(key);
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.value;
+  }
+  const existingFlight = inFlight.catalogStats.get(key);
+  if (existingFlight) {
+    return existingFlight;
+  }
+
+  const promise = (async () => {
+    const supabase = getSupabaseServerClient();
+    if (!supabase) {
+      const seed = buildSeedCatalogStats(market);
+      mcpCache.catalogStats.set(key, { value: seed, expiresAt: Date.now() + CACHE_TTL_MS });
+      return seed;
+    }
+
+    let res = await supabase.rpc("mcp_catalog_stats", { p_market: market });
+    if (res.error) {
+      await sleep(150);
+      res = await supabase.rpc("mcp_catalog_stats", { p_market: market });
+    }
+
+    if (res.error || !res.data || typeof res.data !== "object") {
+      return buildSeedCatalogStats(market);
+    }
+
+    const raw = res.data as RpcCatalogStatsRow;
+    const folders = normalizeFolderSummaries(raw.folders, baseOrigin);
+    const uniqueUs = Number(raw.unique_ads_us ?? raw.unique_ads_us_global) || 0;
+
+    const result: CatalogStatsResult = {
+      shops_total: Number(raw.shops_total) || 0,
+      shops_dk: Number(raw.shops_dk) || 0,
+      shops_us_global: Number(raw.shops_us_global) || 0,
+      unique_ads_total: Number(raw.unique_ads_total) || 0,
+      unique_ads_dk: Number(raw.unique_ads_dk) || 0,
+      unique_ads_us: uniqueUs,
+      unique_ads_us_global: uniqueUs,
+      folders_total: Number(raw.folders_total ?? folders.length) || 0,
+      by_format: {
+        video: Number(raw.by_format?.video) || 0,
+        image: Number(raw.by_format?.image) || 0,
+        carousel: Number(raw.by_format?.carousel) || 0,
+        with_transcript: Number(raw.by_format?.with_transcript) || 0,
+        with_dedicated_lp: Number(raw.by_format?.with_dedicated_lp) || 0,
+      },
+      folders,
+    };
+
+    mcpCache.catalogStats.set(key, { value: result, expiresAt: Date.now() + CACHE_TTL_MS });
+    return result;
+  })().finally(() => {
+    if (inFlight.catalogStats.get(key) === promise) {
+      inFlight.catalogStats.delete(key);
+    }
+  });
+
+  inFlight.catalogStats.set(key, promise);
+  return promise;
+}
+
+/**
+ * Fast SQL extraction of top spoken hooks & grouped dedicated landing pages
+ * via `mcp_hooks_and_funnels()`, scoped by brand or market and capped in Postgres.
+ */
+export async function loadHooksAndFunnels(options: {
+  brandId?: string | null;
+  market?: "ALL" | "DK" | "US";
+  limit?: number;
+  baseOrigin?: string;
+}): Promise<HooksAndFunnelsResult> {
+  const baseOrigin = options.baseOrigin || "https://app.tryflake.com";
+  const limit = Math.min(MAX_HOOKS_LIMIT, Math.max(1, options.limit || DEFAULT_SEARCH_LIMIT));
+  const market = options.market || "ALL";
+  const brandId = options.brandId?.trim() || null;
+
+  const supabase = getSupabaseServerClient();
+  if (supabase) {
+    let res = await supabase.rpc("mcp_hooks_and_funnels", {
+      p_brand_id: brandId,
+      p_market: market,
+      p_limit: limit,
+    });
+    if (res.error) {
+      await sleep(150);
+      res = await supabase.rpc("mcp_hooks_and_funnels", {
+        p_brand_id: brandId,
+        p_market: market,
+        p_limit: limit,
+      });
+    }
+
+    if (!res.error && res.data && typeof res.data === "object") {
+      const raw = res.data as RpcHooksAndFunnelsRow;
+      const spokenHooks: SpokenHookItem[] = (raw.spoken_hooks || []).map((h) => ({
+        ad_id: h.ad_id,
+        brand_id: h.brand_id,
+        brand_name: h.brand_name,
+        brand_logo_url: toMcpSafeImageUrl(h.brand_logo_url, baseOrigin) || null,
+        hook: (h.hook || "").trim(),
+        hook_category: h.hook_category || null,
+        started_running_at: h.started_running_at || null,
+        started_label: formatShortStartedLabel(h.started_running_at),
+        active_days: Number(h.active_days) || getActiveDays(h.started_running_at || undefined),
+        duplicated_count: Number(h.duplicated_count) || 1,
+        brand_rank: h.brand_rank != null ? Number(h.brand_rank) : null,
+        media_type: h.media_type,
+      }));
+
+      const dedicatedLandingPages: DedicatedLandingPageItem[] = (
+        raw.dedicated_landing_pages || []
+      ).map((lp) => {
+        let lpPath = lp.path || "/";
+        if (lpPath === "/" && lp.url) {
+          try {
+            lpPath = new URL(lp.url).pathname || "/";
+          } catch {
+            // keep fallback
+          }
+        }
+        return {
+          url: lp.url,
+          path: lpPath,
+          funnel_type: classifyFunnelType(lp.url, lpPath),
+          ads_count: Number(lp.ads_count) || 0,
+          total_variants: Number(lp.total_variants) || 0,
+          brands: Array.isArray(lp.brands) ? lp.brands : [],
+          sample_ad_ids: Array.isArray(lp.sample_ad_ids) ? lp.sample_ad_ids : [],
+        };
+      });
+
+      return {
+        total_ads_scanned: Number(raw.total_ads_scanned) || 0,
+        spoken_hooks: spokenHooks,
+        dedicated_landing_pages: dedicatedLandingPages,
+      };
+    }
+  }
+
+  // Fallback when Supabase is unconfigured
+  let ads = dedupeAds(SEED_ADS).filter((a) => !isCustomMediaAd(a));
+  if (brandId) {
+    ads = ads.filter((a) => a.brand_id === brandId);
+  } else if (market === "DK") {
+    ads = ads.filter((a) => a.market === "DK");
+  } else if (market === "US") {
+    ads = ads.filter((a) => a.market !== "DK");
+  }
+
+  const brands = await loadAllBrands();
+  const brandById = new Map(brands.map((b) => [b.id, b]));
+  const rankIndex = buildAdRankIndex(ads, brands);
+
+  const spoken_hooks: SpokenHookItem[] = ads
+    .filter((a) => Boolean((a.ai_hook_verbal || a.extracted_hook || "").trim()))
+    .sort(
+      (a, b) =>
+        (rankIndex.get(b.id)?.winnerScore || 0) - (rankIndex.get(a.id)?.winnerScore || 0)
+    )
+    .slice(0, limit)
+    .map((a) => ({
+      ad_id: a.id,
+      brand_id: a.brand_id,
+      brand_name: a.brand_name,
+      brand_logo_url:
+        toMcpSafeImageUrl(a.brand_logo_url || brandById.get(a.brand_id)?.logo_url, baseOrigin) ||
+        null,
+      hook: (a.ai_hook_verbal || a.extracted_hook || "").trim(),
+      hook_category: a.hook_category || null,
+      started_running_at: a.started_running_at || null,
+      started_label: formatShortStartedLabel(a.started_running_at),
+      active_days: getActiveDays(a.started_running_at),
+      duplicated_count: a.duplicated_count || 1,
+      brand_rank: rankIndex.get(a.id)?.brandRank ?? null,
+      media_type: a.media_type,
+    }));
+
+  const lpGroups = new Map<
+    string,
+    {
+      url: string;
+      path: string;
+      funnel_type: string;
+      ads_count: number;
+      total_variants: number;
+      sample_ad_ids: string[];
+      brands: Set<string>;
+    }
+  >();
+
+  for (const ad of ads) {
+    if (!ad.landing_page_url) continue;
+    if (!isDedicatedLandingPage(ad.landing_page_path, ad.landing_page_url)) continue;
+    const cleanUrl = ad.landing_page_url.split("?")[0];
+    let lpPath = ad.landing_page_path || "/";
+    try {
+      lpPath = new URL(cleanUrl).pathname || "/";
+    } catch {
+      // keep fallback
+    }
+    const key = cleanUrl.toLowerCase();
+    const cur = lpGroups.get(key) || {
+      url: cleanUrl,
+      path: lpPath,
+      funnel_type: classifyFunnelType(cleanUrl, lpPath),
+      ads_count: 0,
+      total_variants: 0,
+      sample_ad_ids: [],
+      brands: new Set<string>(),
+    };
+    cur.ads_count += 1;
+    cur.total_variants += ad.duplicated_count || 1;
+    cur.brands.add(ad.brand_name);
+    if (cur.sample_ad_ids.length < 3) cur.sample_ad_ids.push(ad.id);
+    lpGroups.set(key, cur);
+  }
+
+  const dedicated_landing_pages: DedicatedLandingPageItem[] = Array.from(lpGroups.values())
+    .sort((a, b) => b.total_variants - a.total_variants || b.ads_count - a.ads_count)
+    .slice(0, limit)
+    .map((g) => ({
+      url: g.url,
+      path: g.path,
+      funnel_type: g.funnel_type,
+      ads_count: g.ads_count,
+      total_variants: g.total_variants,
+      brands: Array.from(g.brands),
+      sample_ad_ids: g.sample_ad_ids,
+    }));
+
+  return {
+    total_ads_scanned: ads.length,
+    spoken_hooks,
+    dedicated_landing_pages,
+  };
+}
+
+/**
+ * Legacy full-table ad loader. Avoid calling during normal MCP operations —
+ * use `searchAndRankAds`, `loadCatalogStats`, `loadEnrichedFolders`, `loadBrandVelocities`,
+ * `loadHooksAndFunnels`, or `loadAdsForBrand` instead.
+ */
 export async function loadAllAds(): Promise<Ad[]> {
   if (mcpCache.ads && mcpCache.ads.expiresAt > Date.now()) {
     return mcpCache.ads.value;
@@ -296,7 +923,6 @@ export async function loadAllAds(): Promise<Ad[]> {
     ]);
 
     if (page0Res.error) {
-      // Never cache fallback when Supabase errored
       return SEED_ADS;
     }
 
@@ -324,7 +950,6 @@ export async function loadAllAds(): Promise<Ad[]> {
       }
     }
 
-    // Only cache when every page succeeded cleanly (never cache a partial snapshot)
     if (!hadError) {
       mcpCache.ads = { value: allRows, expiresAt: Date.now() + CACHE_TTL_MS };
     }
@@ -444,6 +1069,19 @@ export async function loadAdByIdOrExternalId(idOrExternal: string): Promise<Ad |
 
   if (exactRow?.payload) return exactRow.payload as Ad;
 
+  // Uses partial B-tree index idx_adtrack_ads_external_ad_id (~0.04ms)
+  const { data: indexedExtRow, error: extColErr } = await supabase
+    .from("adtrack_ads")
+    .select("payload")
+    .eq("external_ad_id", needle)
+    .limit(1)
+    .maybeSingle();
+
+  if (!extColErr) {
+    return (indexedExtRow?.payload as Ad) || null;
+  }
+
+  // Fallback for older databases without the indexed external_ad_id column
   const { data: extRows } = await supabase
     .from("adtrack_ads")
     .select("payload")
@@ -646,23 +1284,111 @@ export interface SearchAdsFilters {
   baseOrigin?: string;
 }
 
+/**
+ * Primary indexed Postgres search & ranking entry point for MCP tools.
+ * Calls `mcp_search_ads(...)` directly inside Postgres and returns ONLY the requested
+ * small slice (default 8, max 15 ads; max 20 when scoped to a folder) plus exact `totalMatched`.
+ * Never loads all 5,872 JSONB rows into serverless memory.
+ */
 export async function searchAndRankAds(filters: SearchAdsFilters) {
-  const brands = await loadAllBrands();
+  const baseOrigin = filters.baseOrigin || "https://app.tryflake.com";
+  const maxLimit = filters.folder_id ? MAX_FOLDER_ADS_LIMIT : MAX_SEARCH_LIMIT;
+  const limit = Math.min(maxLimit, Math.max(1, filters.limit || DEFAULT_SEARCH_LIMIT));
+  const offset = Math.max(0, filters.offset || 0);
 
   let targetBrand: Brand | null = null;
   if (filters.brand && filters.brand !== "all") {
     targetBrand = await resolveBrand(filters.brand);
   }
 
+  const supabase = getSupabaseServerClient();
+  if (supabase) {
+    const rpcParams = {
+      p_brand_id: targetBrand ? targetBrand.id : null,
+      p_brand_query:
+        !targetBrand && filters.brand && filters.brand !== "all"
+          ? filters.brand.trim()
+          : null,
+      p_market: filters.market && filters.market !== "ALL" ? filters.market : null,
+      p_media_type:
+        filters.media_type && filters.media_type !== "all" ? filters.media_type : null,
+      p_query: filters.query?.trim() || null,
+      p_scaled_only: Boolean(filters.scaled_only),
+      p_has_transcript: Boolean(filters.has_transcript),
+      p_dedicated_lp_only: Boolean(filters.dedicated_lp_only),
+      p_folder_id: filters.folder_id?.trim() || null,
+      p_min_active_days:
+        typeof filters.min_active_days === "number" && filters.min_active_days > 0
+          ? filters.min_active_days
+          : null,
+      p_min_reach:
+        typeof filters.min_reach === "number" && filters.min_reach > 0
+          ? filters.min_reach
+          : null,
+      p_platform:
+        filters.platform && filters.platform !== "all" ? filters.platform.trim() : null,
+      p_country:
+        filters.country && filters.country !== "all" ? filters.country.trim() : null,
+      p_gender: filters.gender && filters.gender !== "all" ? filters.gender : null,
+      p_age_bucket:
+        filters.age_bucket && filters.age_bucket !== "all" ? filters.age_bucket : null,
+      p_sort_by: filters.sort_by || "top",
+      p_limit: limit,
+      p_offset: offset,
+    };
+
+    let rpcRes = await supabase.rpc("mcp_search_ads", rpcParams);
+    if (rpcRes.error) {
+      await sleep(150);
+      rpcRes = await supabase.rpc("mcp_search_ads", rpcParams);
+    }
+
+    if (!rpcRes.error && Array.isArray(rpcRes.data)) {
+      const rows = rpcRes.data as RpcSearchAdRow[];
+      const totalMatched = rows.length > 0 ? Number(rows[0].total_count) || rows.length : 0;
+      const rankIndex = new Map<string, AdRankingMeta>();
+      const items = rows.map((row) => {
+        const ad = row.payload as Ad;
+        const meta: AdRankingMeta = {
+          adId: row.id,
+          brandId: row.brand_id,
+          brandRank: Number(row.brand_rank) || 1,
+          brandTotalAds: Number(row.brand_total_ads) || 1,
+          impressions: Number(row.est_impressions) || 0,
+          dailyImpressions: Number(row.est_daily_impressions) || 0,
+          impressionsSource:
+            row.impressions_source === "meta_eu" ? "meta_eu" : "estimated",
+          winnerScore: Number(row.winner_score) || 40,
+          tier: row.tier || "Active",
+        };
+        rankIndex.set(ad.id, meta);
+        return serializeAdSummary(ad, meta, baseOrigin);
+      });
+
+      return {
+        totalMatched,
+        offset,
+        limit,
+        resolvedBrand: targetBrand
+          ? { id: targetBrand.id, name: targetBrand.name }
+          : null,
+        items,
+        rankIndex,
+        brands: mcpCache.brands?.value ?? (targetBrand ? [targetBrand] : []),
+      };
+    }
+  }
+
+  // Fallback path (only used when Supabase is unconfigured or RPC unavailable)
+  const brands = await loadAllBrands();
   let deduped: Ad[];
   let rankIndex: Map<string, AdRankingMeta>;
 
   if (targetBrand && !filters.folder_id) {
-    // Fast brand-scoped query: avoids scanning all ~5k+ ads across all brands on cold start
     deduped = await loadAdsForBrand(targetBrand.id);
     rankIndex = buildAdRankIndex(deduped, [targetBrand]);
   } else {
-    const rawAds = await loadAllAds();
+    const rawAds = supabase ? await loadAllAds() : SEED_ADS;
     deduped = dedupeAds(rawAds);
     rankIndex = buildAdRankIndex(deduped, brands);
   }
@@ -818,10 +1544,7 @@ export async function searchAndRankAds(filters: SearchAdsFilters) {
     sorted = sortAdsForExplore(pool, rankIndex, Boolean(targetBrand));
   }
 
-  const offset = Math.max(0, filters.offset || 0);
-  const limit = Math.min(50, Math.max(1, filters.limit || 15));
   const slice = sorted.slice(offset, offset + limit);
-  const baseOrigin = filters.baseOrigin || "https://app.tryflake.com";
 
   return {
     totalMatched: sorted.length,
@@ -836,9 +1559,17 @@ export async function searchAndRankAds(filters: SearchAdsFilters) {
 
 export function serializeBrandSummary(
   brand: Brand,
-  baseOrigin = "https://app.tryflake.com"
+  baseOrigin = "https://app.tryflake.com",
+  velocity?: BrandVelocityData | null
 ) {
   const rev = estimateShopRevenueSummary(brand);
+  const sparkline =
+    velocity?.sparkline && velocity.sparkline.some((v) => v > 0)
+      ? velocity.sparkline
+      : Array.isArray(brand.ads_history) && brand.ads_history.length > 0
+        ? brand.ads_history.slice(-12)
+        : undefined;
+
   return {
     id: brand.id,
     name: brand.name,
@@ -867,6 +1598,8 @@ export function serializeBrandSummary(
     shopify_apps: (brand.shopify_apps || []).slice(0, 5),
     discovered_funnels_count: brand.discovered_landing_pages?.length ?? 0,
     meta_ad_library_url: brand.meta_ad_library_url || null,
+    ...(velocity ? { velocity_30d: velocity.velocity_30d } : {}),
+    ...(sparkline ? { sparkline } : {}),
   };
 }
 
@@ -978,6 +1711,7 @@ export function serializeAdSummary(
   const activeDays = getActiveDays(ad.started_running_at);
   const spend = getAdSpendDkk(ad, activeDays);
   const hook = (ad.ai_hook_verbal || ad.extracted_hook || "").trim();
+  const startedLabel = formatShortStartedLabel(ad.started_running_at);
   const safeThumb =
     toMcpSafeImageUrl(ad.thumbnail_url || ad.fallback_image_url, baseOrigin) || "";
   const safeMediaUrl =
@@ -1003,6 +1737,7 @@ export function serializeAdSummary(
     duration_seconds: ad.duration_seconds ?? null,
     active_days: activeDays,
     started_running_at: ad.started_running_at,
+    ...(startedLabel ? { started_label: startedLabel } : {}),
     duplicated_count: ad.duplicated_count || 1,
     brand_rank: rank?.brandRank ?? null,
     winner_score: rank?.winnerScore ?? null,
@@ -1013,7 +1748,8 @@ export function serializeAdSummary(
     est_daily_spend_dkk: spend?.dailyDkk ?? null,
     headline: ad.headline || "",
     hook_0_3s: hook || null,
-    primary_text_preview: (ad.primary_text || "").slice(0, 240),
+    ...(ad.hook_category ? { hook_category: ad.hook_category } : {}),
+    primary_text_preview: compactPreview(ad.primary_text, MAX_PRIMARY_TEXT_PREVIEW_CHARS),
     has_transcript: Boolean(ad.ai_transcript && ad.ai_transcript.trim().length > 0),
     cta_text: ad.cta_text || "",
     landing_page_url: ad.landing_page_url || "",

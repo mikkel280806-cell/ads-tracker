@@ -25,6 +25,8 @@ export interface McpShopSummary {
   shopify_apps?: string[];
   discovered_funnels_count: number;
   meta_ad_library_url?: string | null;
+  velocity_30d?: number | null;
+  sparkline?: number[];
 }
 
 export interface McpAdSummary {
@@ -54,6 +56,8 @@ export interface McpAdSummary {
   est_daily_spend_dkk?: number | null;
   headline: string;
   hook_0_3s?: string | null;
+  hook_category?: string | null;
+  started_label?: string | null;
   primary_text_preview: string;
   has_transcript: boolean;
   cta_text: string;
@@ -334,7 +338,11 @@ export type FlakeViewPayload =
       spoken_hooks: Array<{
         ad_id: string;
         brand_name: string;
+        brand_logo_url?: string | null;
         hook: string;
+        hook_category?: string | null;
+        started_label?: string | null;
+        started_running_at?: string | null;
         active_days: number;
         duplicated_count: number;
         brand_rank?: number | null;
@@ -378,6 +386,9 @@ export type FlakeViewPayload =
         audience_headline?: string | null;
         pixels: string[];
         shopify_apps: string[];
+        category?: string | null;
+        velocity_30d?: number | null;
+        sparkline?: number[];
       }>;
       tech_overlap: {
         shared_pixels: string[];
@@ -533,4 +544,66 @@ export function medalStyle(rank?: number | null): "gold" | "silver" | "bronze" |
   if (rank === 2) return "silver";
   if (rank === 3) return "bronze";
   return null;
+}
+
+export function pad2(n: number): string {
+  return String(Math.max(0, Math.floor(n))).padStart(2, "0");
+}
+
+const SHORT_MONTHS = [
+  "Jan",
+  "Feb",
+  "Mar",
+  "Apr",
+  "May",
+  "Jun",
+  "Jul",
+  "Aug",
+  "Sep",
+  "Oct",
+  "Nov",
+  "Dec",
+];
+
+export function fmtShortDate(
+  startedLabel?: string | null,
+  isoDate?: string | null,
+  activeDays?: number | null
+): string {
+  if (startedLabel && startedLabel.trim()) return startedLabel.trim();
+  if (isoDate) {
+    const d = new Date(isoDate);
+    if (!Number.isNaN(d.getTime())) {
+      return `${SHORT_MONTHS[d.getUTCMonth()]} ${d.getUTCDate()}`;
+    }
+  }
+  if (typeof activeDays === "number" && activeDays > 0) {
+    return `${activeDays}d`;
+  }
+  return "";
+}
+
+export function inferHookCategory(
+  explicit?: string | null,
+  hook?: string | null
+): string {
+  if (explicit && explicit.trim()) return explicit.trim();
+  const h = (hook || "").toLowerCase();
+  if (!h) return "0–3s spoken hook";
+  if (h.includes("?") || /^(har du|ved du|hvorfor|hvordan|why|have you|do you|did you|ever )/.test(h)) {
+    return "Question hook";
+  }
+  if (/(year ago|days ago|before|efter|før|uge|måned|routine|forvandl|changed)/.test(h)) {
+    return "Before/after hook";
+  }
+  if (/(stop|aldri|never|mistake|fejl|problem|træt af|tired of|pain|ondt|struggl)/.test(h)) {
+    return "Pain-point hook";
+  }
+  if (/(dermatolog|læge|doctor|expert|certified|tusind|thousand|anmeld|review|solgt|sold)/.test(h)) {
+    return "Authority & proof hook";
+  }
+  if (/(hemmelighed|secret|hack|trick|game changer|swiss army|bedste|best|favorite|favorit)/.test(h)) {
+    return "Curiosity & claim hook";
+  }
+  return "0–3s spoken hook";
 }

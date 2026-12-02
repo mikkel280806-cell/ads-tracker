@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useEffect, useMemo, useState, useSyncExternalStore } from "react";
-import { Check, Copy, Globe, Terminal, X } from "lucide-react";
+import { Check, Copy, Globe, Sparkles, Terminal, X } from "lucide-react";
 
 interface McpModalProps {
   open: boolean;
@@ -10,6 +10,15 @@ interface McpModalProps {
 }
 
 type ClientTab = "cursor" | "claude" | "chatgpt" | "curl";
+
+const BUILTIN_PROMPTS = [
+  "find-winning-ads",
+  "spy-competitor",
+  "hook-research",
+  "creative-brief",
+  "compare-brands",
+  "save-to-swipefile",
+];
 
 const READ_TOOLS = [
   { name: "open_flake_workspace", desc: "Åbn hele Flake UI-workspace direkte i Claude/Antigravity" },
@@ -56,6 +65,7 @@ export function McpModal({ open, onClose, mcpConfigured }: McpModalProps) {
   }, [open, onClose]);
 
   const mcpUrl = `${origin}/mcp`;
+  const skillUrl = `${origin}/mcp/skill.md`;
   const isVercelDefault = origin.includes("vercel.app") || origin.includes("localhost");
 
   const snippets = useMemo<Record<ClientTab, { label: string; hint: string; code: string }>>(
@@ -159,7 +169,7 @@ export function McpModal({ open, onClose, mcpConfigured }: McpModalProps) {
                 </span>
               </div>
               <p className="mt-0.5 text-[12.5px] text-[#64748B]">
-                18 interaktive tools + MCP Apps UI-artifacts direkte i Claude, ChatGPT &amp; Antigravity.
+                18 tools, 6 indbyggede skills &amp; MCP Apps UI direkte i Claude, ChatGPT &amp; Antigravity.
               </p>
             </div>
           </div>
@@ -205,6 +215,54 @@ export function McpModal({ open, onClose, mcpConfigured }: McpModalProps) {
                   </>
                 )}
               </button>
+            </div>
+          </div>
+
+          {/* Flake MCP Skill & Built-in Prompts */}
+          <div className="rounded-xl border border-[#E6E9F0] bg-[#F8FAFC] p-3.5">
+            <div className="mb-1.5 flex items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1.5 text-[11.5px] font-semibold uppercase tracking-[0.06em] text-[#475569]">
+                <Sparkles className="h-3.5 w-3.5 text-[#0027eb]" />
+                Flake MCP Skill &amp; Claude Prompts
+              </span>
+              <span className="text-[11px] font-medium text-[#64748B]">
+                6 indbyggede slash-prompts
+              </span>
+            </div>
+            <div className="flex items-center gap-2 rounded-lg border border-[#E2E6EF] bg-white px-2.5 py-1.5">
+              <code className="min-w-0 flex-1 truncate font-mono text-[12px] text-[#0F172A]">
+                {skillUrl}
+              </code>
+              <button
+                type="button"
+                onClick={() => copyText("skill", skillUrl)}
+                className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-[#E2E6EF] bg-[#F8FAFC] px-2 py-1 text-[11.5px] font-medium text-[#0F172A] transition-colors hover:bg-[#F1F5F9]"
+              >
+                {copiedId === "skill" ? (
+                  <>
+                    <Check className="h-3 w-3" />
+                    Kopieret
+                  </>
+                ) : (
+                  <>
+                    <Copy className="h-3 w-3" />
+                    Kopier SKILL.md
+                  </>
+                )}
+              </button>
+            </div>
+            <p className="mt-2 text-[11.5px] leading-relaxed text-[#64748B]">
+              Tilgængelig automatisk via MCP i Claude (<code className="font-mono text-[11px] text-[#475569]">flake://skills/playbook</code>) — eller indsæt URL&apos;en i Claude Projects, Claude Code &amp; Antigravity:
+            </p>
+            <div className="mt-2 flex flex-wrap gap-1.5">
+              {BUILTIN_PROMPTS.map((promptName) => (
+                <code
+                  key={promptName}
+                  className="rounded-md border border-[#E2E6EF] bg-white px-2 py-0.5 font-mono text-[11px] text-[#334155]"
+                >
+                  /{promptName}
+                </code>
+              ))}
             </div>
           </div>
 
