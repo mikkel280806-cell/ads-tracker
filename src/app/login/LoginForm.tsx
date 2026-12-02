@@ -4,7 +4,16 @@ import React, { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import type { User } from "@supabase/supabase-js";
-import { AlertCircle, ArrowRight, Check, Loader2, LogOut, ShieldCheck } from "lucide-react";
+import {
+  AlertCircle,
+  Check,
+  Eye,
+  EyeOff,
+  Loader2,
+  LogIn,
+  LogOut,
+  UserPlus,
+} from "lucide-react";
 import { createSupabaseBrowserClient } from "@/lib/supabase/client";
 import {
   isAuthRequired,
@@ -12,41 +21,22 @@ import {
   sanitizeAuthNextPath,
 } from "@/lib/supabase/config";
 
-function GoogleGlyph({ className = "h-4 w-4" }: { className?: string }) {
+type AuthMode = "login" | "signup";
+
+function GoogleMonoIcon({ className = "h-4 w-4" }: { className?: string }) {
   return (
     <svg
       viewBox="0 0 24 24"
       aria-hidden="true"
       className={className}
-      fill="none"
+      fill="currentColor"
     >
-      <path
-        d="M21.805 10.023H12v4.14h5.617c-.242 1.335-.98 2.467-2.094 3.226v2.675h3.385c1.98-1.823 3.122-4.51 3.122-7.697 0-.786-.074-1.547-.225-2.344Z"
-        fill="currentColor"
-        opacity="0.92"
-      />
-      <path
-        d="M12 22c2.835 0 5.212-.94 6.95-2.536l-3.385-2.675c-.94.632-2.142 1.007-3.565 1.007-2.742 0-5.066-1.852-5.896-4.342H2.607v2.757C4.335 19.644 7.89 22 12 22Z"
-        fill="currentColor"
-        opacity="0.82"
-      />
-      <path
-        d="M6.104 13.454A6.01 6.01 0 0 1 5.79 12c0-.505.088-.996.314-1.454V7.789H2.607A9.99 9.99 0 0 0 2 12c0 1.614.387 3.14 1.072 4.492l3.032-3.038Z"
-        fill="currentColor"
-        opacity="0.72"
-      />
-      <path
-        d="M12 6.204c1.542 0 2.927.53 4.017 1.573l3.014-3.014C17.207 3.058 14.83 2 12 2 7.89 2 4.335 4.356 2.607 7.789l3.497 2.757C6.934 8.056 9.258 6.204 12 6.204Z"
-        fill="currentColor"
-      />
+      <path d="M21.35 11.1H12v3.2h5.35c-.24 1.48-1.66 4.35-5.35 4.35-3.22 0-5.85-2.67-5.85-5.95S8.78 6.75 12 6.75c1.83 0 3.06.78 3.76 1.45l2.56-2.47C16.68 4.2 14.55 3.25 12 3.25 6.89 3.25 2.75 7.39 2.75 12.5S6.89 21.75 12 21.75c6.93 0 9.6-4.86 9.6-7.38 0-.5-.05-.88-.25-3.27Z" />
     </svg>
   );
 }
 
-function formatDanishAuthError(rawError: string | null): {
-  title: string;
-  detail: string;
-} | null {
+function formatAuthError(rawError: string | null): string | null {
   if (!rawError) return null;
   const trimmed = rawError.trim();
   if (!trimmed) return null;
@@ -57,48 +47,46 @@ function formatDanishAuthError(rawError: string | null): {
     lower.includes("unsupported provider") ||
     lower === "provider_not_enabled"
   ) {
-    return {
-      title: "Google-login er ikke aktiveret i Supabase endnu",
-      detail:
-        "Slå Google til under Supabase Dashboard → Authentication → Providers → Google, og tilføj dit Google OAuth Client ID og Client Secret.",
-    };
+    return "Google-login er ikke aktiveret i Supabase endnu. Slå Google til under Authentication → Providers → Google.";
   }
-
+  if (lower.includes("invalid login credentials")) {
+    return "Forkert e-mail eller adgangskode.";
+  }
+  if (lower.includes("email not confirmed")) {
+    return "Bekræft venligst din e-mail via linket i din indbakke, før du logger ind.";
+  }
+  if (lower.includes("user already registered")) {
+    return "Der findes allerede en konto med denne e-mail. Prøv at logge ind i stedet.";
+  }
   if (lower.includes("access_denied") || lower.includes("cancel")) {
-    return {
-      title: "Login blev annulleret",
-      detail: "Du annullerede Google-godkendelsen. Prøv igen når du er klar.",
-    };
+    return "Login blev annulleret.";
   }
-
   if (lower === "supabase_not_configured") {
-    return {
-      title: "Supabase Auth er ikke konfigureret",
-      detail:
-        "Tilføj NEXT_PUBLIC_SUPABASE_URL og NEXT_PUBLIC_SUPABASE_ANON_KEY i miljøvariablerne.",
-    };
+    return "Supabase Auth er ikke konfigureret i miljøvariablerne.";
   }
-
   if (lower === "missing_code" || lower === "auth_callback_failed") {
-    return {
-      title: "Kunne ikke gennemføre login",
-      detail:
-        "Autorisationskoden fra Google kunne ikke valideres. Tjek at callback-URL'en er tilføjet under Redirect URLs i Supabase, og prøv igen.",
-    };
+    return "Kunne ikke gennemføre login. Tjek at callback-URL'en er tilføjet i Supabase.";
   }
 
-  return {
-    title: "Der opstod en fejl ved login",
-    detail: trimmed,
-  };
+  return trimmed;
 }
 
 export function LoginForm() {
   const router = useRouter();
   const searchParams = useSearchParams();
-  const [submitting, setSubmitting] = useState(false);
+
+  const [mode, setMode] = useState<AuthMode>("login");
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
+
+  const [submittingEmail, setSubmittingEmail] = useState(false);
+  const [submittingGoogle, setSubmittingGoogle] = useState(false);
+  const [resettingPassword, setResettingPassword] = useState(false);
   const [signingOut, setSigningOut] = useState(false);
+
   const [runtimeError, setRuntimeError] = useState<string | null>(null);
+  const [infoMessage, setInfoMessage] = useState<string | null>(null);
   const [currentUser, setCurrentUser] = useState<User | null>(null);
 
   const authConfigured = isSupabaseAuthConfigured();
@@ -110,8 +98,8 @@ export function LoginForm() {
 
   const queryError =
     searchParams.get("error_description") || searchParams.get("error");
-  const displayError = useMemo(
-    () => formatDanishAuthError(runtimeError || queryError),
+  const errorText = useMemo(
+    () => formatAuthError(runtimeError || queryError),
     [runtimeError, queryError]
   );
 
@@ -141,15 +129,126 @@ export function LoginForm() {
     };
   }, []);
 
-  const handleGoogleSignIn = async () => {
+  const switchMode = (nextMode: AuthMode) => {
+    setMode(nextMode);
     setRuntimeError(null);
+    setInfoMessage(null);
+  };
+
+  const handleEmailSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setRuntimeError(null);
+    setInfoMessage(null);
+
+    const trimmedEmail = email.trim();
+    if (!trimmedEmail || !password) {
+      setRuntimeError("Indtast både e-mail og adgangskode.");
+      return;
+    }
+    if (mode === "signup" && password.length < 6) {
+      setRuntimeError("Adgangskoden skal være mindst 6 tegn.");
+      return;
+    }
+
     const supabase = createSupabaseBrowserClient();
     if (!supabase) {
       setRuntimeError("supabase_not_configured");
       return;
     }
 
-    setSubmitting(true);
+    setSubmittingEmail(true);
+    try {
+      if (mode === "login") {
+        const { error } = await supabase.auth.signInWithPassword({
+          email: trimmedEmail,
+          password,
+        });
+        if (error) {
+          setRuntimeError(error.message);
+          return;
+        }
+        router.push(nextPath);
+        router.refresh();
+      } else {
+        const callbackUrl = new URL("/auth/callback", window.location.origin);
+        if (nextPath && nextPath !== "/") {
+          callbackUrl.searchParams.set("next", nextPath);
+        }
+        const { data, error } = await supabase.auth.signUp({
+          email: trimmedEmail,
+          password,
+          options: {
+            emailRedirectTo: callbackUrl.toString(),
+          },
+        });
+        if (error) {
+          setRuntimeError(error.message);
+          return;
+        }
+        if (data.session) {
+          router.push(nextPath);
+          router.refresh();
+        } else {
+          setInfoMessage(
+            "Konto oprettet! Tjek din indbakke for at bekræfte din e-mail."
+          );
+        }
+      }
+    } catch (err) {
+      setRuntimeError(
+        err instanceof Error ? err.message : "Der opstod en uventet fejl."
+      );
+    } finally {
+      setSubmittingEmail(false);
+    }
+  };
+
+  const handleForgotPassword = async () => {
+    setRuntimeError(null);
+    setInfoMessage(null);
+
+    const trimmedEmail = email.trim();
+    if (!trimmedEmail) {
+      setRuntimeError("Indtast din e-mailadresse først for at nulstille adgangskoden.");
+      return;
+    }
+
+    const supabase = createSupabaseBrowserClient();
+    if (!supabase) {
+      setRuntimeError("supabase_not_configured");
+      return;
+    }
+
+    setResettingPassword(true);
+    try {
+      const callbackUrl = new URL("/auth/callback", window.location.origin);
+      const { error } = await supabase.auth.resetPasswordForEmail(trimmedEmail, {
+        redirectTo: callbackUrl.toString(),
+      });
+      if (error) {
+        setRuntimeError(error.message);
+        return;
+      }
+      setInfoMessage("Vi har sendt et link til nulstilling af adgangskode på din e-mail.");
+    } catch (err) {
+      setRuntimeError(
+        err instanceof Error ? err.message : "Kunne ikke sende nulstillingsmail."
+      );
+    } finally {
+      setResettingPassword(false);
+    }
+  };
+
+  const handleGoogleSignIn = async () => {
+    setRuntimeError(null);
+    setInfoMessage(null);
+    const supabase = createSupabaseBrowserClient();
+    if (!supabase) {
+      setRuntimeError("supabase_not_configured");
+      return;
+    }
+
+    setSubmittingGoogle(true);
     try {
       const callbackUrl = new URL("/auth/callback", window.location.origin);
       if (nextPath && nextPath !== "/") {
@@ -168,11 +267,13 @@ export function LoginForm() {
 
       if (error) {
         setRuntimeError(error.message);
-        setSubmitting(false);
+        setSubmittingGoogle(false);
       }
-    } catch {
-      setRuntimeError("Netværksfejl ved forbindelse til Google. Prøv igen.");
-      setSubmitting(false);
+    } catch (err) {
+      setRuntimeError(
+        err instanceof Error ? err.message : "Kunne ikke starte Google-login."
+      );
+      setSubmittingGoogle(false);
     }
   };
 
@@ -180,10 +281,8 @@ export function LoginForm() {
     setSigningOut(true);
     try {
       const supabase = createSupabaseBrowserClient();
-      if (supabase) {
-        await supabase.auth.signOut();
-      }
-      await fetch("/auth/signout", { method: "POST" }).catch(() => undefined);
+      if (supabase) await supabase.auth.signOut();
+      await fetch("/auth/signout", { method: "POST" }).catch(() => {});
       setCurrentUser(null);
       router.refresh();
     } finally {
@@ -191,137 +290,292 @@ export function LoginForm() {
     }
   };
 
+  const anyLoading = submittingEmail || submittingGoogle || resettingPassword;
+
   return (
-    <div className="fixed inset-0 overflow-y-auto bg-[#F7F8FB] px-4 py-10 text-[#0F172A]">
-      {/* Subtle Cobalt top aura */}
+    <div className="relative flex min-h-screen w-full flex-col items-center justify-center overflow-hidden bg-[#F7F8FA] px-4 py-10 text-[#101828]">
+      {/* Subtle fading square grid background matching reference */}
       <div
         aria-hidden="true"
-        className="pointer-events-none fixed inset-x-0 top-0 h-72"
+        className="pointer-events-none fixed inset-0"
         style={{
-          background:
-            "radial-gradient(60% 100% at 50% 0%, rgba(0, 39, 235, 0.06) 0%, rgba(0, 39, 235, 0) 75%)",
+          backgroundImage:
+            "linear-gradient(to right, rgba(15, 23, 42, 0.045) 1px, transparent 1px), linear-gradient(to bottom, rgba(15, 23, 42, 0.045) 1px, transparent 1px)",
+          backgroundSize: "52px 52px",
+          maskImage:
+            "radial-gradient(ellipse 68% 68% at 50% 50%, #000 42%, transparent 100%)",
+          WebkitMaskImage:
+            "radial-gradient(ellipse 68% 68% at 50% 50%, #000 42%, transparent 100%)",
         }}
       />
 
-      <div className="relative mx-auto flex min-h-full max-w-[404px] flex-col justify-center">
-        <div className="overflow-hidden rounded-2xl border border-[#E6E9F0] bg-white shadow-[0_20px_44px_-14px_rgba(15,23,42,0.09),0_2px_8px_rgba(15,23,42,0.04)]">
-          {/* Header */}
-          <div className="border-b border-[#ECEFF5] px-7 pb-6 pt-7">
-            <div className="flex items-center gap-3">
-              <div className="flex h-10 w-10 items-center justify-center overflow-hidden rounded-xl border border-[#E6E9F0] bg-white shadow-[0_1px_2px_rgba(15,23,42,0.05)]">
-                {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img
-                  src="/icons/icon-192.png"
-                  alt="Flake"
-                  className="h-8 w-8 object-contain select-none"
-                />
-              </div>
-              <div>
-                <span className="block font-display text-[17px] font-bold tracking-[-0.025em] text-[#0F172A]">
-                  Flake
-                </span>
-                <span className="block text-[11.5px] font-medium text-[#64748B]">
-                  E-commerce &amp; Meta Ad Intelligence
-                </span>
-              </div>
-            </div>
-
-            <h1 className="mt-6 font-display text-[21px] font-semibold tracking-[-0.02em] text-[#0F172A]">
-              Log ind på din konto
-            </h1>
-            <p className="mt-1.5 text-[13px] leading-relaxed text-[#64748B]">
-              Fortsæt med Google for at synkronisere dine mapper, gemte annoncer og AI-analyser.
-            </p>
-          </div>
-
-          {/* Body */}
-          <div className="space-y-4 px-7 py-6">
-            {currentUser && (
-              <div className="rounded-xl border border-[#E6E9F0] bg-[#F8FAFC] p-3.5">
-                <div className="flex items-center gap-2 text-[12px] font-semibold text-[#0F172A]">
-                  <Check className="h-3.5 w-3.5 shrink-0 text-[#0F172A]" />
-                  Du er allerede logget ind
+      <div className="relative z-10 w-full max-w-[420px]">
+        <div className="overflow-hidden rounded-[24px] border border-[#E9ECF1] bg-white shadow-[0_14px_40px_-14px_rgba(15,23,42,0.09),0_2px_6px_rgba(15,23,42,0.03)]">
+          <div className="px-7 pb-6 pt-7 sm:px-8 sm:pt-8">
+            {currentUser ? (
+              <div className="space-y-5">
+                <div className="flex flex-col items-center text-center">
+                  <div className="mb-3 flex h-12 w-12 items-center justify-center overflow-hidden rounded-full border border-[#E4E7EC] bg-[#F2F4F7] text-[14px] font-semibold text-[#101828]">
+                    {typeof currentUser.user_metadata?.avatar_url === "string" ||
+                    typeof currentUser.user_metadata?.picture === "string" ? (
+                      /* eslint-disable-next-line @next/next/no-img-element */
+                      <img
+                        src={
+                          (currentUser.user_metadata.avatar_url as string) ||
+                          (currentUser.user_metadata.picture as string)
+                        }
+                        alt={currentUser.email || "Bruger"}
+                        className="h-full w-full object-cover"
+                      />
+                    ) : (
+                      (currentUser.email || "F").slice(0, 2).toUpperCase()
+                    )}
+                  </div>
+                  <p className="text-[15px] font-semibold text-[#101828]">
+                    {typeof currentUser.user_metadata?.full_name === "string" &&
+                    currentUser.user_metadata.full_name.trim()
+                      ? currentUser.user_metadata.full_name
+                      : "Du er logget ind"}
+                  </p>
+                  <p className="mt-0.5 text-[13px] text-[#667085]">
+                    {currentUser.email}
+                  </p>
                 </div>
-                <p className="mt-1 truncate text-[12px] text-[#64748B]">
-                  {currentUser.email}
-                </p>
-                <div className="mt-3 flex items-center gap-2">
-                  <Link
-                    href={nextPath}
-                    className="adtrack-btn-primary inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl px-3.5 py-2 text-[12.5px] font-semibold text-white"
-                  >
-                    Gå til Flake
-                    <ArrowRight className="h-3.5 w-3.5" />
-                  </Link>
+
+                <div className="space-y-2.5">
                   <button
                     type="button"
-                    disabled={signingOut}
-                    onClick={() => void handleSignOut()}
-                    className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-[#E2E6EF] bg-white px-3 py-2 text-[12.5px] font-semibold text-[#334155] hover:bg-[#F8FAFC] disabled:opacity-60"
+                    onClick={() => router.push(nextPath)}
+                    className="flex h-11 w-full items-center justify-center rounded-[11px] bg-gradient-to-b from-[#2B2F38] to-[#111318] text-[14px] font-semibold text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.16),0_2px_6px_rgba(16,24,40,0.18)] transition-all hover:from-[#343944] hover:to-[#181B22] active:scale-[0.99]"
                   >
-                    <LogOut className="h-3.5 w-3.5" />
-                    Log ud
+                    Continue to Flake
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleSignOut}
+                    disabled={signingOut}
+                    className="flex h-11 w-full items-center justify-center gap-2 rounded-[11px] border border-[#E4E7EC] bg-white text-[13.5px] font-semibold text-[#344054] shadow-[0_1px_2px_rgba(16,24,40,0.03)] transition-colors hover:bg-[#F9FAFB] disabled:opacity-60"
+                  >
+                    {signingOut ? (
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                    ) : (
+                      <LogOut className="h-4 w-4" />
+                    )}
+                    Sign out
                   </button>
                 </div>
               </div>
-            )}
-
-            {displayError && (
-              <div
-                role="alert"
-                className="rounded-xl border border-[#E2E6EF] bg-[#F8FAFC] px-3.5 py-3 text-[12.5px] text-[#0F172A]"
-              >
-                <div className="flex items-start gap-2.5">
-                  <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-[#0F172A]" />
-                  <div className="min-w-0">
-                    <p className="font-semibold text-[#0F172A]">
-                      {displayError.title}
-                    </p>
-                    <p className="mt-0.5 leading-relaxed text-[#475569]">
-                      {displayError.detail}
-                    </p>
+            ) : (
+              <>
+                {/* Top Segmented Pill Switcher (Login / Sign Up) */}
+                <div className="mb-6 flex justify-center">
+                  <div
+                    role="tablist"
+                    aria-label="Auth mode"
+                    className="inline-flex items-center rounded-[10px] bg-[#F2F4F7] p-[3px]"
+                  >
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={mode === "login"}
+                      onClick={() => switchMode("login")}
+                      className={`inline-flex items-center gap-1.5 rounded-[7px] px-3.5 py-1.5 text-[13px] font-medium transition-all ${
+                        mode === "login"
+                          ? "bg-white text-[#101828] shadow-[0_1px_2px_rgba(16,24,40,0.08)]"
+                          : "text-[#667085] hover:text-[#344054]"
+                      }`}
+                    >
+                      <LogIn className="h-3.5 w-3.5" />
+                      Login
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={mode === "signup"}
+                      onClick={() => switchMode("signup")}
+                      className={`inline-flex items-center gap-1.5 rounded-[7px] px-3.5 py-1.5 text-[13px] font-medium transition-all ${
+                        mode === "signup"
+                          ? "bg-white text-[#101828] shadow-[0_1px_2px_rgba(16,24,40,0.08)]"
+                          : "text-[#667085] hover:text-[#344054]"
+                      }`}
+                    >
+                      <UserPlus className="h-3.5 w-3.5" />
+                      Sign Up
+                    </button>
                   </div>
                 </div>
-              </div>
-            )}
 
-            <button
-              type="button"
-              disabled={submitting || !authConfigured}
-              onClick={() => void handleGoogleSignIn()}
-              className="adtrack-btn-primary flex w-full items-center justify-center gap-2.5 rounded-xl px-4 py-3 text-[13.5px] font-semibold text-white disabled:cursor-not-allowed disabled:opacity-55"
-            >
-              {submitting ? (
+                {/* Error & Info Banners */}
+                {errorText && (
+                  <div
+                    role="alert"
+                    className="mb-4 flex items-start gap-2 rounded-[11px] border border-[#FECACA] bg-[#FEF2F2] px-3 py-2.5 text-[12.5px] leading-snug text-[#991B1B]"
+                  >
+                    <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-[#DC2626]" />
+                    <span>{errorText}</span>
+                  </div>
+                )}
+
+                {infoMessage && (
+                  <div
+                    role="status"
+                    className="mb-4 flex items-start gap-2 rounded-[11px] border border-[#BBF7D0] bg-[#F0FDF4] px-3 py-2.5 text-[12.5px] leading-snug text-[#166534]"
+                  >
+                    <Check className="mt-0.5 h-4 w-4 shrink-0 text-[#16A34A]" />
+                    <span>{infoMessage}</span>
+                  </div>
+                )}
+
+                {/* Email & Password Form */}
+                <form onSubmit={handleEmailSubmit} className="space-y-4">
+                  <div>
+                    <label
+                      htmlFor="flake-email"
+                      className="mb-1.5 block text-[13px] font-medium text-[#1D2939]"
+                    >
+                      Email address
+                    </label>
+                    <input
+                      id="flake-email"
+                      type="email"
+                      autoComplete="email"
+                      value={email}
+                      onChange={(e) => setEmail(e.target.value)}
+                      placeholder="Enter your email address"
+                      disabled={!authConfigured || anyLoading}
+                      className="h-11 w-full rounded-[11px] border border-[#E4E7EC] bg-white px-3.5 text-[14px] text-[#101828] placeholder:text-[#98A2B3] transition-colors focus:border-[#111318] focus:outline-none focus:ring-2 focus:ring-[#111318]/5 disabled:bg-[#F9FAFB] disabled:opacity-60"
+                    />
+                  </div>
+
+                  <div>
+                    <div className="mb-1.5 flex items-center justify-between gap-2">
+                      <label
+                        htmlFor="flake-password"
+                        className="block text-[13px] font-medium text-[#1D2939]"
+                      >
+                        Password
+                      </label>
+                      {mode === "login" && (
+                        <button
+                          type="button"
+                          onClick={handleForgotPassword}
+                          disabled={!authConfigured || anyLoading}
+                          className="text-[12.5px] font-semibold text-[#101828] transition-opacity hover:underline disabled:opacity-50"
+                        >
+                          {resettingPassword ? "Sending..." : "Forgot password?"}
+                        </button>
+                      )}
+                    </div>
+                    <div className="relative">
+                      <input
+                        id="flake-password"
+                        type={showPassword ? "text" : "password"}
+                        autoComplete={
+                          mode === "login" ? "current-password" : "new-password"
+                        }
+                        value={password}
+                        onChange={(e) => setPassword(e.target.value)}
+                        placeholder={
+                          mode === "login"
+                            ? "Enter your password"
+                            : "Create a password (min. 6 chars)"
+                        }
+                        disabled={!authConfigured || anyLoading}
+                        className="h-11 w-full rounded-[11px] border border-[#E4E7EC] bg-white pl-3.5 pr-10 text-[14px] text-[#101828] placeholder:text-[#98A2B3] transition-colors focus:border-[#111318] focus:outline-none focus:ring-2 focus:ring-[#111318]/5 disabled:bg-[#F9FAFB] disabled:opacity-60"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowPassword((prev) => !prev)}
+                        aria-label={
+                          showPassword ? "Skjul adgangskode" : "Vis adgangskode"
+                        }
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded-md p-1 text-[#667085] transition-colors hover:text-[#101828]"
+                      >
+                        {showPassword ? (
+                          <Eye className="h-4 w-4" />
+                        ) : (
+                          <EyeOff className="h-4 w-4" />
+                        )}
+                      </button>
+                    </div>
+                  </div>
+
+                  <button
+                    type="submit"
+                    disabled={!authConfigured || anyLoading}
+                    className="mt-1 flex h-11 w-full items-center justify-center gap-2 rounded-[11px] bg-gradient-to-b from-[#2B2F38] to-[#111318] text-[14px] font-semibold text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.16),0_2px_6px_rgba(16,24,40,0.18)] transition-all hover:from-[#343944] hover:to-[#181B22] active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-60"
+                  >
+                    {submittingEmail && (
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                    )}
+                    {mode === "login" ? "Log In" : "Sign Up"}
+                  </button>
+                </form>
+
+                {/* Subtle OR Divider */}
+                <div className="my-5 flex items-center gap-3">
+                  <span className="h-px flex-1 bg-[#EAECF0]" />
+                  <span className="text-[11px] font-medium tracking-[0.06em] text-[#98A2B3]">
+                    OR
+                  </span>
+                  <span className="h-px flex-1 bg-[#EAECF0]" />
+                </div>
+
+                {/* Continue with Google */}
+                <button
+                  type="button"
+                  onClick={handleGoogleSignIn}
+                  disabled={!authConfigured || anyLoading}
+                  className="flex h-11 w-full items-center justify-center gap-2.5 rounded-[11px] border border-[#E4E7EC] bg-white text-[13.5px] font-semibold text-[#1D2939] shadow-[0_1px_2px_rgba(16,24,40,0.03)] transition-colors hover:border-[#D0D5DD] hover:bg-[#F9FAFB] active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-60"
+                >
+                  {submittingGoogle ? (
+                    <Loader2 className="h-4 w-4 animate-spin text-[#475467]" />
+                  ) : (
+                    <GoogleMonoIcon className="h-4 w-4 text-[#101828]" />
+                  )}
+                  Continue with Google
+                </button>
+              </>
+            )}
+          </div>
+
+          {/* Separated Footer Strip matching reference */}
+          {!currentUser && (
+            <div className="border-t border-[#EAECF0] bg-[#F9FAFB] px-7 py-4 text-center text-[13px] text-[#667085]">
+              {mode === "login" ? (
                 <>
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                  Forbinder til Google...
+                  Don&apos;t have an account yet?{" "}
+                  <button
+                    type="button"
+                    onClick={() => switchMode("signup")}
+                    className="font-semibold text-[#101828] underline underline-offset-2 transition-opacity hover:opacity-75"
+                  >
+                    Sign up
+                  </button>
                 </>
               ) : (
                 <>
-                  <GoogleGlyph className="h-4 w-4" />
-                  Fortsæt med Google
+                  Already have an account?{" "}
+                  <button
+                    type="button"
+                    onClick={() => switchMode("login")}
+                    className="font-semibold text-[#101828] underline underline-offset-2 transition-opacity hover:opacity-75"
+                  >
+                    Log in
+                  </button>
                 </>
               )}
-            </button>
-
-            <div className="flex items-center gap-2 rounded-xl border border-[#ECEFF5] bg-[#FAFBFC] px-3.5 py-2.5 text-[11.5px] text-[#64748B]">
-              <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-[#475569]" />
-              <span>
-                Sikker OAuth 2.0-godkendelse via Supabase Auth. Ingen adgangskoder gemmes.
-              </span>
             </div>
-          </div>
+          )}
         </div>
 
-        {/* Optional bypass link while NEXT_PUBLIC_REQUIRE_AUTH !== "true" */}
-        {!requireAuth && (
-          <div className="mt-5 text-center">
+        {!currentUser && !requireAuth && (
+          <div className="mt-4 text-center">
             <Link
               href={nextPath}
-              className="inline-flex items-center gap-1.5 text-[12.5px] font-medium text-[#64748B] transition-colors hover:text-[#0F172A]"
+              className="text-[12px] font-medium text-[#667085] transition-colors hover:text-[#101828]"
             >
-              Fortsæt til Flake uden login
-              <ArrowRight className="h-3.5 w-3.5" />
+              Fortsæt til Flake uden login →
             </Link>
           </div>
         )}
