@@ -33,7 +33,7 @@
     --flk-text-sub: var(--color-text-secondary, #a1a1aa);
     --flk-surface: var(--color-background-secondary, rgba(255, 255, 255, 0.045));
     --flk-surface-hover: var(--color-background-tertiary, rgba(255, 255, 255, 0.085));
-    --flk-card-bg: var(--color-background-secondary, rgba(255, 255, 255, 0.035));
+    --flk-card-bg: rgba(255, 255, 255, 0.045);
     --flk-border: var(--color-border-primary, rgba(255, 255, 255, 0.1));
     --flk-border-strong: var(--color-border-secondary, rgba(255, 255, 255, 0.2));
     --flk-delta-bg: rgba(255, 255, 255, 0.09);
@@ -51,7 +51,7 @@
   --flk-text-sub: var(--color-text-secondary, #a1a1aa);
   --flk-surface: var(--color-background-secondary, rgba(255, 255, 255, 0.045));
   --flk-surface-hover: var(--color-background-tertiary, rgba(255, 255, 255, 0.085));
-  --flk-card-bg: var(--color-background-secondary, rgba(255, 255, 255, 0.035));
+  --flk-card-bg: rgba(255, 255, 255, 0.045);
   --flk-border: var(--color-border-primary, rgba(255, 255, 255, 0.1));
   --flk-border-strong: var(--color-border-secondary, rgba(255, 255, 255, 0.2));
   --flk-delta-bg: rgba(255, 255, 255, 0.09);
@@ -99,10 +99,10 @@ button {
 }
 
 .flk-body {
-  padding: 2px 0;
+  padding: 14px 14px 20px;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 12px;
 }
 
 /* Thin 2px cobalt loading progress line */
@@ -189,40 +189,159 @@ button {
 }
 
 /* ============================================================
-   SCREENSHOT 2 — Konvert Compact Portrait Video / Ad Cards
+   Simplified Flake Ad Cards (clean mobile-safe grid + 1/2/3 medals)
    ============================================================ */
 .flk-ads-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
-  gap: 8px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  align-items: start;
+}
+
+@media (min-width: 540px) {
+  .flk-ads-grid {
+    grid-template-columns: repeat(auto-fill, minmax(175px, 1fr));
+    gap: 12px;
+  }
 }
 
 .flk-ad-card {
   position: relative;
+  display: flex;
+  flex-direction: column;
   width: 100%;
-  aspect-ratio: 9 / 14;
-  max-height: 272px;
-  border-radius: 12px;
-  padding: var(--flk-bezel-pad);
-  background: var(--flk-bezel-bg);
-  transition: transform 0.14s ease, box-shadow 0.14s ease;
+  min-width: 0;
+  border-radius: 14px;
+  border: 1px solid var(--flk-border);
+  background: var(--flk-card-bg);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+  overflow: hidden;
+  transition: transform 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease;
 }
 
 .flk-ad-card:hover {
   transform: translateY(-1px);
-  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.12);
+  border-color: var(--flk-border-strong);
+  box-shadow: 0 8px 20px rgba(15, 23, 42, 0.1);
 }
 
+.flk-ad-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 10px 9px 7px;
+  min-width: 0;
+}
+
+.flk-ad-brand-btn {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  flex: 1;
+  border: none;
+  background: transparent;
+  padding: 0;
+  text-align: left;
+  color: var(--flk-text);
+}
+
+.flk-ad-avatar-wrap {
+  position: relative;
+  flex-shrink: 0;
+}
+
+.flk-ad-brand {
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.25;
+  color: var(--flk-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+/* Exact #1 Gold / #2 Silver / #3 Bronze medals from Flake AdCard */
+.flk-medal {
+  position: absolute;
+  left: -5px;
+  top: -5px;
+  z-index: 4;
+  display: inline-flex;
+  width: 17px;
+  height: 17px;
+  align-items: center;
+  justify-content: center;
+  border-radius: 9999px;
+  font-size: 9.5px;
+  font-weight: 700;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+
+.flk-medal-1 {
+  background: linear-gradient(to bottom, #fef08a, #eab308, #ca8a04);
+  color: #5c3404;
+  box-shadow: 0 0 0 1.5px #854d0e, inset 0 1px 1px rgba(255, 255, 255, 0.85), 0 1px 2px rgba(133, 77, 14, 0.28);
+}
+
+.flk-medal-2 {
+  background: linear-gradient(to bottom, #ffffff, #cbd5e1, #94a3b8);
+  color: #1e293b;
+  box-shadow: 0 0 0 1.5px #475569, inset 0 1px 1px rgba(255, 255, 255, 0.95), 0 1px 2px rgba(71, 85, 105, 0.24);
+}
+
+.flk-medal-3 {
+  background: linear-gradient(to bottom, #fde6ce, #d9823b, #a85319);
+  color: #4a1d06;
+  box-shadow: 0 0 0 1.5px #6b2d0b, inset 0 1px 1px rgba(255, 255, 255, 0.65), 0 1px 2px rgba(107, 45, 11, 0.28);
+}
+
+/* Crisp green-dot days running pill */
+.flk-days-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+  padding: 2px 6px;
+  border-radius: 6px;
+  border: 1px solid var(--flk-border);
+  background: var(--flk-surface);
+  font-size: 10.5px;
+  font-weight: 500;
+  line-height: 1.2;
+  color: var(--flk-text-sub);
+  font-variant-numeric: tabular-nums;
+}
+
+.flk-days-dot {
+  width: 5.5px;
+  height: 5.5px;
+  border-radius: 9999px;
+  background: #22c55e;
+  flex-shrink: 0;
+}
+
+.flk-ad-media-wrap {
+  padding: 0 7px 7px;
+}
+
+/* iOS WebKit-safe 4:5 intrinsic box via padding-bottom (avoids grid aspect-ratio overlap) */
 .flk-ad-frame {
   position: relative;
   width: 100%;
-  height: 100%;
+  height: 0;
+  padding-bottom: 125%;
   border-radius: 10px;
   overflow: hidden;
   background: var(--flk-media-bg);
 }
 
 .flk-ad-img {
+  position: absolute;
+  inset: 0;
   width: 100%;
   height: 100%;
   object-fit: cover;
@@ -230,6 +349,8 @@ button {
 }
 
 .flk-ad-video-playing {
+  position: absolute;
+  inset: 0;
   width: 100%;
   height: 100%;
   object-fit: contain;
@@ -237,7 +358,16 @@ button {
   display: block;
 }
 
+.flk-ad-poster-wrap {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
 .flk-ad-video-poster {
+  position: absolute;
+  inset: 0;
   width: 100%;
   height: 100%;
   object-fit: cover;
@@ -250,33 +380,16 @@ button {
 }
 
 .flk-ad-empty {
+  position: absolute;
+  inset: 0;
   width: 100%;
   height: 100%;
   display: flex;
   align-items: center;
   justify-content: center;
-  color: rgba(255, 255, 255, 0.42);
+  color: rgba(255, 255, 255, 0.45);
   font-size: 11px;
   cursor: pointer;
-}
-
-/* Crisp white 2-digit corner index pill (01, 02, 03) */
-.flk-ad-index {
-  position: absolute;
-  top: 7px;
-  left: 7px;
-  z-index: 3;
-  padding: 2px 6px;
-  border-radius: 5px;
-  background: #ffffff;
-  color: #111318;
-  font-size: 10.5px;
-  font-weight: 700;
-  line-height: 1.3;
-  letter-spacing: -0.02em;
-  font-variant-numeric: tabular-nums;
-  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.24);
-  pointer-events: none;
 }
 
 /* Centered translucent frosted circular Play button */

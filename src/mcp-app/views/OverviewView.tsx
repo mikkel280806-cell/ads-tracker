@@ -5,7 +5,6 @@ import type {
   McpFolder,
   McpShopSummary,
 } from "../types";
-import { IconFlakeMark } from "../icons";
 import { AdCardItem } from "./AdsView";
 import { BrandVelocityTable } from "./ShopsView";
 
@@ -38,16 +37,6 @@ export function OverviewView({
 }) {
   return (
     <div className="flk-stack" style={{ gap: 12 }}>
-      <div className="flk-context-head">
-        <IconFlakeMark size={13} />
-        <span className="flk-context-title">Flake catalog</span>
-        <span className="flk-context-sep">•</span>
-        <span className="flk-context-meta">
-          {totals.shops_total} brands ·{" "}
-          {totals.unique_ads_total.toLocaleString("da-DK")} ads
-        </span>
-      </div>
-
       {/* 4 Crisp Inline KPIs */}
       <div className="flk-kpi-strip">
         <button

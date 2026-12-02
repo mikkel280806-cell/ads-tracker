@@ -5,7 +5,6 @@ import {
   type AppActionsContext,
   type McpShopSummary,
 } from "../types";
-import { IconFlakeMark } from "../icons";
 import { BrandAvatar } from "./AdsView";
 import { AreaSparkline, StepSparkline } from "./Sparkline";
 
@@ -73,6 +72,7 @@ export function BrandScalingCards({
                 <BrandAvatar
                   name={shop.name}
                   logoUrl={shop.logo_url}
+                  websiteUrl={shop.website_url}
                   initials={shop.avatar_initials}
                   color={shop.avatar_color}
                   round
@@ -163,6 +163,7 @@ export function BrandVelocityTable({
               <BrandAvatar
                 name={shop.name}
                 logoUrl={shop.logo_url}
+                websiteUrl={shop.website_url}
                 initials={shop.avatar_initials}
                 color={shop.avatar_color}
               />
@@ -188,12 +189,10 @@ export function BrandVelocityTable({
 }
 
 export function ShopsView({
-  totalMatched,
-  filters,
   shops,
   ctx,
 }: {
-  totalMatched: number;
+  totalMatched?: number;
   filters?: {
     market?: string;
     query?: string;
@@ -212,30 +211,8 @@ export function ShopsView({
     );
   }
 
-  const contextTitle = filters?.query
-    ? `“${filters.query}”`
-    : filters?.pixel
-      ? `${filters.pixel} brands`
-      : filters?.shopify_app
-        ? `${filters.shopify_app} brands`
-        : filters?.market && filters.market !== "ALL"
-          ? `${filters.market} brands`
-          : "Brands";
-
-  const countLabel =
-    totalMatched > shops.length
-      ? `${shops.length} of ${totalMatched.toLocaleString("da-DK")}`
-      : `${shops.length} ${shops.length === 1 ? "result" : "results"}`;
-
   return (
     <div className="flk-stack">
-      <div className="flk-context-head">
-        <IconFlakeMark size={13} />
-        <span className="flk-context-title">{contextTitle}</span>
-        <span className="flk-context-sep">•</span>
-        <span className="flk-context-meta">{countLabel}</span>
-      </div>
-
       {shops.length <= 3 ? (
         <BrandScalingCards shops={shops} ctx={ctx} />
       ) : (

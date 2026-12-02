@@ -1,35 +1,61 @@
 import React, { useState } from "react";
 import {
-  pad2,
   type AppActionsContext,
   type McpAdSummary,
   type McpFolder,
 } from "../types";
-import { IconFlakeMark, IconPlay } from "../icons";
+import { IconPlay } from "../icons";
+
+function getDomainFavicon(websiteUrl?: string | null): string | null {
+  if (!websiteUrl) return null;
+  try {
+    const u = new URL(websiteUrl.startsWith("http") ? websiteUrl : `https://${websiteUrl}`);
+    const host = u.hostname.toLowerCase().replace(/^www\./, "");
+    if (!host || !host.includes(".")) return null;
+    return `https://www.google.com/s2/favicons?domain=${encodeURIComponent(host)}&sz=128`;
+  } catch {
+    return null;
+  }
+}
 
 export function BrandAvatar({
   name,
   logoUrl,
+  websiteUrl,
   initials,
   color,
   round = false,
 }: {
   name: string;
   logoUrl?: string | null;
+  websiteUrl?: string | null;
   initials?: string;
   color?: string;
   round?: boolean;
 }) {
-  const [failed, setFailed] = useState(false);
+  const [stage, setStage] = useState<"primary" | "favicon" | "initials">("primary");
   const shapeClass = round ? " flk-avatar-round" : "";
+  const faviconUrl = getDomainFavicon(websiteUrl);
+  const activeSrc =
+    stage === "primary"
+      ? logoUrl || faviconUrl
+      : stage === "favicon"
+        ? faviconUrl
+        : null;
 
-  if (logoUrl && !failed) {
+  if (activeSrc && stage !== "initials") {
     return (
       <img
-        src={logoUrl}
+        src={activeSrc}
         alt={name}
         className={`flk-avatar${shapeClass}`}
-        onError={() => setFailed(true)}
+        onError={() => {
+          if (stage === "primary" && faviconUrl && logoUrl !== faviconUrl) {
+            setStage("favicon");
+          } else {
+            setStage("initials");
+          }
+        }}
       />
     );
   }
@@ -58,6 +84,11 @@ export function AdCardItem({
   const [imgFailed, setImgFailed] = useState(false);
 
   const displayRank = rank ?? ad.brand_rank ?? null;
+  const medalRank =
+    displayRank === 1 || displayRank === 2 || displayRank === 3
+      ? displayRank
+      : null;
+
   const isPlayableVideo =
     ad.media_type === "video" && Boolean(ad.media_url) && !videoFailed;
   const thumbSrc = !imgFailed ? ad.thumbnail_url || "" : "";
@@ -82,96 +113,108 @@ export function AdCardItem({
 
   return (
     <article className="flk-ad-card">
-      <div className="flk-ad-frame">
-        {playing && isPlayableVideo ? (
-          <video
-            src={ad.media_url}
-            poster={thumbSrc || undefined}
-            controls
-            autoPlay
-            playsInline
-            className="flk-ad-video-playing"
-            onError={() => {
-              setVideoFailed(true);
-              setPlaying(false);
-            }}
-          />
-        ) : thumbSrc ? (
-          <img
-            src={thumbSrc}
-            alt={ad.headline || ad.brand_name}
-            loading="lazy"
-            className="flk-ad-img flk-ad-clickable"
-            onClick={handleMediaClick}
-            onError={() => setImgFailed(true)}
-          />
-        ) : isPlayableVideo ? (
-          <div
-            className="flk-ad-clickable"
-            style={{ width: "100%", height: "100%" }}
-            onClick={handleMediaClick}
-          >
+      {/* Simplified Flake Card Header: Round Avatar + #1/#2/#3 Medal + Brand + Green-Dot Days Pill */}
+      <div className="flk-ad-header">
+        <button
+          type="button"
+          className="flk-ad-brand-btn"
+          onClick={openDetail}
+          title={`Se detaljer for ${ad.brand_name}`}
+        >
+          <div className="flk-ad-avatar-wrap">
+            <BrandAvatar
+              round
+              name={ad.brand_name}
+              logoUrl={ad.brand_logo_url}
+              initials={ad.brand_avatar_initials}
+              color={ad.brand_avatar_color}
+            />
+            {medalRank && (
+              <span className={`flk-medal flk-medal-${medalRank}`}>
+                {medalRank}
+              </span>
+            )}
+          </div>
+          <span className="flk-ad-brand">{ad.brand_name}</span>
+        </button>
+
+        {ad.active_days > 0 && (
+          <span className="flk-days-pill">
+            <span className="flk-days-dot" />
+            {ad.active_days} D
+          </span>
+        )}
+      </div>
+
+      {/* 4:5 Creative Media Viewport (zero CSS grid aspect-ratio overlap on iOS) */}
+      <div className="flk-ad-media-wrap">
+        <div className="flk-ad-frame">
+          {playing && isPlayableVideo ? (
             <video
               src={ad.media_url}
-              preload="metadata"
+              poster={thumbSrc || undefined}
+              controls
+              autoPlay
               playsInline
-              muted
-              className="flk-ad-video-poster"
-              onError={() => setVideoFailed(true)}
+              className="flk-ad-video-playing"
+              onError={() => {
+                setVideoFailed(true);
+                setPlaying(false);
+              }}
             />
-          </div>
-        ) : fallbackImgSrc ? (
-          <img
-            src={fallbackImgSrc}
-            alt={ad.headline || ad.brand_name}
-            loading="lazy"
-            className="flk-ad-img flk-ad-clickable"
-            onClick={openDetail}
-            onError={() => setImgFailed(true)}
-          />
-        ) : (
-          <div className="flk-ad-empty" onClick={openDetail}>
-            Ingen preview
-          </div>
-        )}
+          ) : thumbSrc ? (
+            <img
+              src={thumbSrc}
+              alt={ad.headline || ad.brand_name}
+              loading="lazy"
+              className="flk-ad-img flk-ad-clickable"
+              onClick={handleMediaClick}
+              onError={() => setImgFailed(true)}
+            />
+          ) : isPlayableVideo ? (
+            <div
+              className="flk-ad-poster-wrap flk-ad-clickable"
+              onClick={handleMediaClick}
+            >
+              <video
+                src={ad.media_url}
+                preload="metadata"
+                playsInline
+                muted
+                className="flk-ad-video-poster"
+                onError={() => setVideoFailed(true)}
+              />
+            </div>
+          ) : fallbackImgSrc ? (
+            <img
+              src={fallbackImgSrc}
+              alt={ad.headline || ad.brand_name}
+              loading="lazy"
+              className="flk-ad-img flk-ad-clickable"
+              onClick={openDetail}
+              onError={() => setImgFailed(true)}
+            />
+          ) : (
+            <div className="flk-ad-empty" onClick={openDetail}>
+              Ingen preview
+            </div>
+          )}
 
-        {/* Crisp white 01 / 02 / 03 corner badge */}
-        {displayRank != null && displayRank > 0 && !playing && (
-          <span className="flk-ad-index">{pad2(displayRank)}</span>
-        )}
-
-        {/* Centered translucent frosted Play button for videos before playing */}
-        {isPlayableVideo && !playing && (
-          <button
-            type="button"
-            className="flk-play-btn"
-            aria-label={`Afspil video fra ${ad.brand_name}`}
-            onClick={(e) => {
-              e.stopPropagation();
-              setPlaying(true);
-            }}
-          >
-            <IconPlay size={15} />
-          </button>
-        )}
-
-        {/* Subtle 1-line bottom gradient micro-strip (click -> ad details) */}
-        {!playing && (
-          <button
-            type="button"
-            className="flk-ad-micro"
-            onClick={(e) => {
-              e.stopPropagation();
-              openDetail();
-            }}
-            title={`Se detaljer for ${ad.brand_name}`}
-          >
-            <span className="flk-ad-micro-brand">{ad.brand_name}</span>
-            {ad.active_days > 0 && (
-              <span className="flk-ad-micro-days">{ad.active_days}d</span>
-            )}
-          </button>
-        )}
+          {/* Centered translucent frosted Play button for videos before playing */}
+          {isPlayableVideo && !playing && (
+            <button
+              type="button"
+              className="flk-play-btn"
+              aria-label={`Afspil video fra ${ad.brand_name}`}
+              onClick={(e) => {
+                e.stopPropagation();
+                setPlaying(true);
+              }}
+            >
+              <IconPlay size={15} />
+            </button>
+          )}
+        </div>
       </div>
     </article>
   );
@@ -214,23 +257,6 @@ export function AdsView({
       ? ads.length < totalMatched && ads.length < 15
       : mode !== "folder_ads" && offset + ads.length < totalMatched;
   const hasPrev = mode === "ads" && offset > 0;
-
-  const contextLabel = folder
-    ? folder.name
-    : filters.query
-      ? `“${filters.query}”`
-      : resolvedBrand?.name
-        ? resolvedBrand.name
-        : filters.brand
-          ? filters.brand
-          : mode === "leaderboard"
-            ? "Top winning ads"
-            : "Ads";
-
-  const countLabel =
-    totalMatched > ads.length
-      ? `${offset + 1}–${offset + ads.length} of ${totalMatched.toLocaleString("da-DK")} results`
-      : `${ads.length} ${ads.length === 1 ? "result" : "results"}`;
 
   const loadMore = () => {
     if (mode === "leaderboard") {
@@ -287,12 +313,11 @@ export function AdsView({
 
   return (
     <div className="flk-stack">
-      <div className="flk-context-head">
-        <IconFlakeMark size={13} />
-        <span className="flk-context-title">{contextLabel}</span>
-        <span className="flk-context-sep">•</span>
-        <span className="flk-context-meta">{countLabel}</span>
-      </div>
+      {folder && (
+        <div className="flk-context-head">
+          <span className="flk-context-title">{folder.name}</span>
+        </div>
+      )}
 
       {ads.length === 0 ? (
         <div className="flk-caption" style={{ padding: "8px 2px" }}>

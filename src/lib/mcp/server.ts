@@ -42,7 +42,11 @@ import {
   toBrandRow,
   toFolderRow,
 } from "@/lib/mcp/data";
-import { getMcpResourceCspDomains, toMcpSafeImageUrl } from "@/lib/mcp/media";
+import {
+  getMcpResourceCspDomains,
+  toMcpSafeBrandLogoUrl,
+  toMcpSafeImageUrl,
+} from "@/lib/mcp/media";
 import { FLAKE_MCP_APP_HTML } from "@/lib/mcp/ui-bundle.generated";
 import type { Ad, Board } from "@/lib/types";
 import type {
@@ -858,7 +862,7 @@ export function createFlakeMcpServer(baseOrigin: string): McpServer {
       ]);
       let brands = allBrands;
 
-      if (args.market && args.market !== "ALL") {
+      if (args.market && args.market !== "ALL" && args.market !== "GLOBAL") {
         if (args.market === "DK") brands = brands.filter((b) => b.market === "DK");
         else if (args.market === "US") brands = brands.filter((b) => b.market !== "DK");
         else brands = brands.filter((b) => b.market === args.market);
@@ -1277,7 +1281,11 @@ export function createFlakeMcpServer(baseOrigin: string): McpServer {
         brand_name: ad.brand_name,
         brand_handle: ad.brand_handle,
         brand_logo_url:
-          toMcpSafeImageUrl(ad.brand_logo_url || brand?.logo_url, baseOrigin) || null,
+          toMcpSafeBrandLogoUrl(
+            ad.brand_logo_url || brand?.logo_url,
+            brand?.website_url || ad.landing_page_url,
+            baseOrigin
+          ) || null,
         market: ad.market,
         source_type: ad.source_type,
         source_url: ad.source_url,
@@ -1512,7 +1520,7 @@ export function createFlakeMcpServer(baseOrigin: string): McpServer {
           id: b.id,
           name: b.name,
           website_url: b.website_url,
-          logo_url: toMcpSafeImageUrl(b.logo_url, baseOrigin) || null,
+          logo_url: toMcpSafeBrandLogoUrl(b.logo_url, b.website_url, baseOrigin) || null,
           market: b.market,
           category: b.category || null,
           velocity_30d: vel?.velocity_30d ?? null,

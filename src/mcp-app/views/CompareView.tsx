@@ -1,6 +1,5 @@
 import React from "react";
 import { cleanHost, fmtCompact, type AppActionsContext } from "../types";
-import { IconFlakeMark } from "../icons";
 import { BrandAvatar } from "./AdsView";
 import { AreaSparkline } from "./Sparkline";
 
@@ -45,13 +44,6 @@ export function CompareView({
 
   return (
     <div className="flk-stack" style={{ gap: 10 }}>
-      <div className="flk-context-head">
-        <IconFlakeMark size={13} />
-        <span className="flk-context-title">Brand comparison</span>
-        <span className="flk-context-sep">•</span>
-        <span className="flk-context-meta">{shops.length} brands</span>
-      </div>
-
       {/* Screenshot 4-style compact horizontal scaling cards */}
       <div className="flk-scale-grid">
         {shops.map((s) => {
@@ -78,7 +70,7 @@ export function CompareView({
             >
               <div className="flk-scale-body">
                 <div className="flk-scale-head">
-                  <BrandAvatar name={s.name} logoUrl={s.logo_url} round />
+                  <BrandAvatar name={s.name} logoUrl={s.logo_url} websiteUrl={s.website_url} round />
                   <div style={{ minWidth: 0 }}>
                     <div className="flk-scale-title">{s.name}</div>
                     <div className="flk-scale-sub">

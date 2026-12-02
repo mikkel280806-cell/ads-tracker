@@ -58,6 +58,56 @@ export function toMcpSafeImageUrl(
   return `${baseOrigin}/api/media-proxy?url=${encodeURIComponent(parsed.toString())}`;
 }
 
+const SKIP_FAVICON_HOSTS = [
+  "facebook.com",
+  "fb.com",
+  "instagram.com",
+  "tiktok.com",
+  "tryflake.com",
+];
+
+function extractWebsiteHost(websiteUrl?: string | null): string | null {
+  const raw = (websiteUrl || "").trim();
+  if (!raw) return null;
+  try {
+    const u = new URL(raw.startsWith("http") ? raw : `https://${raw}`);
+    const host = u.hostname.toLowerCase().replace(/^www\./, "");
+    if (!host || !host.includes(".")) return null;
+    if (SKIP_FAVICON_HOSTS.some((s) => host === s || host.endsWith(`.${s}`))) {
+      return null;
+    }
+    return host;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Resolves a permanent, CSP-safe brand logo URL. Expiring Meta/Instagram CDN
+ * profile URLs (`fbcdn.net`, `cdninstagram.com`) frequently 403 after scrape,
+ * so they are replaced by a permanent domain favicon (already CSP-allowlisted).
+ */
+export function toMcpSafeBrandLogoUrl(
+  logoUrl: string | undefined | null,
+  websiteUrl: string | undefined | null,
+  baseOrigin: string
+): string | undefined {
+  const rawLogo = (logoUrl || "").trim();
+  const isExpiringSocialLogo =
+    rawLogo.includes("fbcdn.net") || rawLogo.includes("cdninstagram.com");
+
+  if (rawLogo && !isExpiringSocialLogo) {
+    return toMcpSafeImageUrl(rawLogo, baseOrigin);
+  }
+
+  const host = extractWebsiteHost(websiteUrl);
+  if (host) {
+    return `https://www.google.com/s2/favicons?domain=${encodeURIComponent(host)}&sz=128`;
+  }
+
+  return rawLogo ? toMcpSafeImageUrl(rawLogo, baseOrigin) : undefined;
+}
+
 /**
  * Returns bare origin allowlist for `_meta.ui.csp.resourceDomains` in MCP Apps.
  */

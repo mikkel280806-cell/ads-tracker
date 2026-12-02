@@ -1,6 +1,5 @@
 import React from "react";
 import type { AppActionsContext, McpFolder } from "../types";
-import { IconFlakeMark } from "../icons";
 
 export function FoldersView({
   folders,
@@ -19,15 +18,6 @@ export function FoldersView({
 
   return (
     <div className="flk-stack">
-      <div className="flk-context-head">
-        <IconFlakeMark size={13} />
-        <span className="flk-context-title">Swipe-file folders</span>
-        <span className="flk-context-sep">•</span>
-        <span className="flk-context-meta">
-          {folders.length} {folders.length === 1 ? "folder" : "folders"}
-        </span>
-      </div>
-
       <div className="flk-folders-grid">
         {folders.map((f) => (
           <button

@@ -11,7 +11,7 @@ import {
   summarizeAdAudience,
   summarizeAdsAudience,
 } from "@/lib/audience-insights";
-import { toMcpSafeImageUrl } from "@/lib/mcp/media";
+import { toMcpSafeBrandLogoUrl, toMcpSafeImageUrl } from "@/lib/mcp/media";
 import type { Ad, Board, Brand, MarketCode } from "@/lib/types";
 
 export const CUSTOM_MEDIA_BRAND_ID = "custom-media";
@@ -730,20 +730,30 @@ export async function loadHooksAndFunnels(options: {
 
     if (!res.error && res.data && typeof res.data === "object") {
       const raw = res.data as RpcHooksAndFunnelsRow;
-      const spokenHooks: SpokenHookItem[] = (raw.spoken_hooks || []).map((h) => ({
-        ad_id: h.ad_id,
-        brand_id: h.brand_id,
-        brand_name: h.brand_name,
-        brand_logo_url: toMcpSafeImageUrl(h.brand_logo_url, baseOrigin) || null,
-        hook: (h.hook || "").trim(),
-        hook_category: h.hook_category || null,
-        started_running_at: h.started_running_at || null,
-        started_label: formatShortStartedLabel(h.started_running_at),
-        active_days: Number(h.active_days) || getActiveDays(h.started_running_at || undefined),
-        duplicated_count: Number(h.duplicated_count) || 1,
-        brand_rank: h.brand_rank != null ? Number(h.brand_rank) : null,
-        media_type: h.media_type,
-      }));
+      const brands = await loadAllBrands();
+      const brandById = new Map(brands.map((b) => [b.id, b]));
+      const spokenHooks: SpokenHookItem[] = (raw.spoken_hooks || []).map((h) => {
+        const b = h.brand_id ? brandById.get(h.brand_id) : undefined;
+        return {
+          ad_id: h.ad_id,
+          brand_id: h.brand_id,
+          brand_name: h.brand_name,
+          brand_logo_url:
+            toMcpSafeBrandLogoUrl(
+              h.brand_logo_url || b?.logo_url,
+              b?.website_url,
+              baseOrigin
+            ) || null,
+          hook: (h.hook || "").trim(),
+          hook_category: h.hook_category || null,
+          started_running_at: h.started_running_at || null,
+          started_label: formatShortStartedLabel(h.started_running_at),
+          active_days: Number(h.active_days) || getActiveDays(h.started_running_at || undefined),
+          duplicated_count: Number(h.duplicated_count) || 1,
+          brand_rank: h.brand_rank != null ? Number(h.brand_rank) : null,
+          media_type: h.media_type,
+        };
+      });
 
       const dedicatedLandingPages: DedicatedLandingPageItem[] = (
         raw.dedicated_landing_pages || []
@@ -801,8 +811,11 @@ export async function loadHooksAndFunnels(options: {
       brand_id: a.brand_id,
       brand_name: a.brand_name,
       brand_logo_url:
-        toMcpSafeImageUrl(a.brand_logo_url || brandById.get(a.brand_id)?.logo_url, baseOrigin) ||
-        null,
+        toMcpSafeBrandLogoUrl(
+          a.brand_logo_url || brandById.get(a.brand_id)?.logo_url,
+          brandById.get(a.brand_id)?.website_url || a.landing_page_url,
+          baseOrigin
+        ) || null,
       hook: (a.ai_hook_verbal || a.extracted_hook || "").trim(),
       hook_category: a.hook_category || null,
       started_running_at: a.started_running_at || null,
@@ -1309,7 +1322,10 @@ export async function searchAndRankAds(filters: SearchAdsFilters) {
         !targetBrand && filters.brand && filters.brand !== "all"
           ? filters.brand.trim()
           : null,
-      p_market: filters.market && filters.market !== "ALL" ? filters.market : null,
+      p_market:
+        filters.market && filters.market !== "ALL" && filters.market !== "GLOBAL"
+          ? filters.market
+          : null,
       p_media_type:
         filters.media_type && filters.media_type !== "all" ? filters.media_type : null,
       p_query: filters.query?.trim() || null,
@@ -1416,7 +1432,7 @@ export async function searchAndRankAds(filters: SearchAdsFilters) {
     });
   }
 
-  if (filters.market && filters.market !== "ALL") {
+  if (filters.market && filters.market !== "ALL" && filters.market !== "GLOBAL") {
     if (filters.market === "DK") {
       pool = pool.filter((a) => a.market === "DK");
     } else if (filters.market === "US") {
@@ -1577,7 +1593,7 @@ export function serializeBrandSummary(
     market: brand.market,
     category: brand.category,
     is_shopify: brand.is_shopify,
-    logo_url: toMcpSafeImageUrl(brand.logo_url, baseOrigin) || null,
+    logo_url: toMcpSafeBrandLogoUrl(brand.logo_url, brand.website_url, baseOrigin) || null,
     storefront_image_url:
       toMcpSafeImageUrl(brand.storefront_image_url, baseOrigin) || null,
     avatar_initials: brand.avatar_initials || brand.name.slice(0, 2).toUpperCase(),
@@ -1628,7 +1644,7 @@ export function serializeBrandDetail(
     id: brand.id,
     name: brand.name,
     handle: brand.handle,
-    logo_url: toMcpSafeImageUrl(brand.logo_url, baseOrigin) || null,
+    logo_url: toMcpSafeBrandLogoUrl(brand.logo_url, brand.website_url, baseOrigin) || null,
     storefront_image_url:
       toMcpSafeImageUrl(brand.storefront_image_url, baseOrigin) || null,
     avatar_initials: brand.avatar_initials || brand.name.slice(0, 2).toUpperCase(),
@@ -1725,7 +1741,8 @@ export function serializeAdSummary(
     brand_id: ad.brand_id,
     brand_name: ad.brand_name,
     brand_handle: ad.brand_handle,
-    brand_logo_url: toMcpSafeImageUrl(ad.brand_logo_url, baseOrigin) || null,
+    brand_logo_url:
+      toMcpSafeBrandLogoUrl(ad.brand_logo_url, ad.landing_page_url, baseOrigin) || null,
     brand_avatar_initials:
       ad.brand_avatar_initials || ad.brand_name.slice(0, 2).toUpperCase(),
     brand_avatar_color: ad.brand_avatar_color || "#0027eb",

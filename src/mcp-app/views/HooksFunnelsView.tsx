@@ -5,17 +5,16 @@ import {
   inferHookCategory,
   type AppActionsContext,
 } from "../types";
-import { IconCheck, IconCopy, IconExternal, IconFlakeMark } from "../icons";
+import { IconCheck, IconCopy, IconExternal } from "../icons";
 import { BrandAvatar } from "./AdsView";
 
 export function HooksFunnelsView({
-  scope,
   spokenHooks,
   dedicatedLandingPages,
   discoveredSitemapFunnels,
   ctx,
 }: {
-  scope: { brand_id?: string; brand_name?: string; market?: string };
+  scope?: { brand_id?: string; brand_name?: string; market?: string };
   totalAdsScanned: number;
   spokenHooks: Array<{
     ad_id: string;
@@ -73,26 +72,8 @@ export function HooksFunnelsView({
     );
   }
 
-  const headerTitle = scope.brand_name
-    ? `${scope.brand_name} top hooks`
-    : scope.market && scope.market !== "ALL"
-      ? `${scope.market} top hooks`
-      : "Top hooks";
-
-  const headerCount =
-    spokenHooks.length > 0
-      ? `${spokenHooks.length} ${spokenHooks.length === 1 ? "result" : "results"}`
-      : `${lps.length + sitemapFunnels.length} landing pages`;
-
   return (
     <div className="flk-stack" style={{ gap: 12 }}>
-      <div className="flk-context-head">
-        <IconFlakeMark size={13} />
-        <span className="flk-context-title">{headerTitle}</span>
-        <span className="flk-context-sep">•</span>
-        <span className="flk-context-meta">{headerCount}</span>
-      </div>
-
       {/* Screenshot 1 — Konvert 2-Column Hook Cards */}
       {spokenHooks.length > 0 && (
         <div className="flk-hooks-grid">
