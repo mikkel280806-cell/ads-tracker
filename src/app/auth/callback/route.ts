@@ -1,5 +1,6 @@
 import { connection, NextResponse, type NextRequest } from "next/server";
 import { sanitizeAuthNextPath } from "@/lib/supabase/config";
+import { setReturningUserCookie } from "@/lib/supabase/returning";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 
 function resolveCanonicalOrigin(request: NextRequest): string {
@@ -47,5 +48,7 @@ export async function GET(request: NextRequest) {
     );
   }
 
-  return NextResponse.redirect(`${origin}${nextPath}`);
+  const response = NextResponse.redirect(`${origin}${nextPath}`);
+  setReturningUserCookie(response, request);
+  return response;
 }

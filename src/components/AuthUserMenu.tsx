@@ -4,9 +4,10 @@ import React, { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import type { User } from "@supabase/supabase-js";
-import { ChevronsUpDown, LogIn, LogOut } from "lucide-react";
+import { ChevronsUpDown, LogIn, LogOut, Settings } from "lucide-react";
 import { createSupabaseBrowserClient } from "@/lib/supabase/client";
 import { isSupabaseAuthConfigured } from "@/lib/supabase/config";
+import { markReturningUserClient } from "@/lib/supabase/returning";
 
 export interface AuthUserMenuProps {
   /**
@@ -66,6 +67,9 @@ export function AuthUserMenu({
       .then(({ data }) => {
         if (!active) return;
         setUser(data.user ?? null);
+        if (data.user) {
+          markReturningUserClient();
+        }
         setHydrated(true);
       })
       .catch(() => {
@@ -79,6 +83,9 @@ export function AuthUserMenu({
     } = supabase.auth.onAuthStateChange((_event, session) => {
       if (!active) return;
       setUser(session?.user ?? null);
+      if (session?.user) {
+        markReturningUserClient();
+      }
       setAvatarFailed(false);
       setHydrated(true);
     });
@@ -118,6 +125,7 @@ export function AuthUserMenu({
   const handleSignOut = async () => {
     setSigningOut(true);
     try {
+      markReturningUserClient();
       const supabase = createSupabaseBrowserClient();
       if (supabase) {
         await supabase.auth.signOut();
@@ -125,6 +133,7 @@ export function AuthUserMenu({
       await fetch("/auth/signout", { method: "POST" }).catch(() => undefined);
       setUser(null);
       setMenuOpen(false);
+      router.push("/login");
       router.refresh();
     } finally {
       setSigningOut(false);
@@ -228,6 +237,15 @@ export function AuthUserMenu({
               )}
             </div>
             <div className="my-1 h-px bg-[#ECEFF5]" />
+            <Link
+              href="/settings"
+              role="menuitem"
+              onClick={() => setMenuOpen(false)}
+              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[12.5px] font-medium text-[#0F172A] transition-colors hover:bg-[#F3F5F9]"
+            >
+              <Settings className="h-3.5 w-3.5 text-[#475569]" />
+              <span>Profil & Indstillinger</span>
+            </Link>
             <button
               type="button"
               role="menuitem"
@@ -307,6 +325,16 @@ export function AuthUserMenu({
           </div>
 
           <div className="my-1 h-px bg-[#ECEFF5]" />
+
+          <Link
+            href="/settings"
+            role="menuitem"
+            onClick={() => setMenuOpen(false)}
+            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[12.5px] font-medium text-[#0F172A] transition-colors hover:bg-[#F3F5F9]"
+          >
+            <Settings className="h-3.5 w-3.5 text-[#475569]" />
+            <span>Profil & Indstillinger</span>
+          </Link>
 
           <button
             type="button"

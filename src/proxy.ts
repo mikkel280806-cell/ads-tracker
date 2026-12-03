@@ -4,19 +4,14 @@ import {
   shouldBypassSupabaseProxy,
   updateSupabaseSession,
 } from "@/lib/supabase/proxy";
-
-function extractRequestHostname(request: NextRequest): string {
-  const raw =
-    request.headers.get("x-forwarded-host") ||
-    request.headers.get("host") ||
-    request.nextUrl.hostname ||
-    "";
-  return raw.split(",")[0].trim().split(":")[0].toLowerCase();
-}
+import {
+  extractHostnameFromRequest,
+  hasReturningUserCookie,
+} from "@/lib/supabase/returning";
 
 export async function proxy(request: NextRequest) {
-  const { pathname, search } = request.nextUrl;
-  const hostname = extractRequestHostname(request);
+  const { pathname, search, searchParams } = request.nextUrl;
+  const hostname = extractHostnameFromRequest(request);
 
   // 1. Subdomain rewrite for mcp.<domain> -> /api/mcp
   if (hostname.startsWith("mcp.") && (pathname === "/" || pathname === "/mcp")) {
@@ -25,11 +20,8 @@ export async function proxy(request: NextRequest) {
     return NextResponse.rewrite(rewriteUrl);
   }
 
-  // 2. Optional temporary apex redirect before Framer DNS cutover
+  // 2. Apex / marketing host -> auto-redirect returning users (or when REDIRECT_APEX_TO_APP=true) to app.tryflake.com
   if (
-    process.env.REDIRECT_APEX_TO_APP === "true" &&
-    process.env.NEXT_PUBLIC_APP_URL &&
-    process.env.NEXT_PUBLIC_MARKETING_URL &&
     !pathname.startsWith("/api/") &&
     !pathname.startsWith("/mcp") &&
     !pathname.startsWith("/.well-known/") &&
@@ -37,12 +29,21 @@ export async function proxy(request: NextRequest) {
   ) {
     const appHostname = getAppHostname();
     const marketingHosts = getMarketingHostnames();
+    const isMarketingHost =
+      Boolean(hostname) &&
+      Boolean(appHostname) &&
+      hostname !== appHostname &&
+      marketingHosts.includes(hostname);
+
+    const stayOnLander =
+      searchParams.get("stay") === "1" ||
+      searchParams.get("noredirect") === "1";
 
     if (
-      hostname &&
-      appHostname &&
-      hostname !== appHostname &&
-      marketingHosts.includes(hostname)
+      isMarketingHost &&
+      !stayOnLander &&
+      (process.env.REDIRECT_APEX_TO_APP === "true" ||
+        hasReturningUserCookie(request))
     ) {
       const targetUrl = new URL(`https://${appHostname}${pathname}${search}`);
       return NextResponse.redirect(targetUrl, 307);
@@ -54,7 +55,7 @@ export async function proxy(request: NextRequest) {
     return NextResponse.next();
   }
 
-  // 4. Refresh Supabase Auth session cookies (and optionally enforce login when NEXT_PUBLIC_REQUIRE_AUTH=true)
+  // 4. Refresh Supabase Auth session cookies & enforce login / returning-user redirect flow
   return updateSupabaseSession(request);
 }
 

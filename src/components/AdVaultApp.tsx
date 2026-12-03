@@ -212,6 +212,10 @@ export function AdVaultApp({ initialStatus }: AdVaultAppProps) {
       let hadCachedBrands = false;
       let cachedCounts: AdMarketCounts | null = null;
       try {
+        const preferredMarket = localStorage.getItem("flake_default_market");
+        if (preferredMarket === "DK" || preferredMarket === "US") {
+          setMarketFilter(preferredMarket);
+        }
         const savedAds = localStorage.getItem(STORAGE_KEYS.ads);
         const savedBrands =
           localStorage.getItem(STORAGE_KEYS.brands) ||

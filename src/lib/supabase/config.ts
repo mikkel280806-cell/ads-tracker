@@ -25,7 +25,10 @@ export function isSupabaseAuthConfigured(): boolean {
 }
 
 export function isAuthRequired(): boolean {
-  return process.env.NEXT_PUBLIC_REQUIRE_AUTH === "true";
+  if (!isSupabaseAuthConfigured()) {
+    return false;
+  }
+  return process.env.NEXT_PUBLIC_REQUIRE_AUTH !== "false";
 }
 
 /**

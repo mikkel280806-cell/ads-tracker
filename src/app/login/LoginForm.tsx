@@ -20,6 +20,7 @@ import {
   isSupabaseAuthConfigured,
   sanitizeAuthNextPath,
 } from "@/lib/supabase/config";
+import { markReturningUserClient } from "@/lib/supabase/returning";
 
 type AuthMode = "login" | "signup";
 
@@ -75,7 +76,9 @@ export function LoginForm() {
   const router = useRouter();
   const searchParams = useSearchParams();
 
-  const [mode, setMode] = useState<AuthMode>("login");
+  const [mode, setMode] = useState<AuthMode>(() =>
+    searchParams.get("mode") === "signup" ? "signup" : "login"
+  );
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
@@ -111,7 +114,12 @@ export function LoginForm() {
     supabase.auth
       .getUser()
       .then(({ data }) => {
-        if (active) setCurrentUser(data.user ?? null);
+        if (active) {
+          setCurrentUser(data.user ?? null);
+          if (data.user) {
+            markReturningUserClient();
+          }
+        }
       })
       .catch(() => {
         // ignore
@@ -120,7 +128,12 @@ export function LoginForm() {
     const {
       data: { subscription },
     } = supabase.auth.onAuthStateChange((_event, session) => {
-      if (active) setCurrentUser(session?.user ?? null);
+      if (active) {
+        setCurrentUser(session?.user ?? null);
+        if (session?.user) {
+          markReturningUserClient();
+        }
+      }
     });
 
     return () => {
@@ -167,6 +180,7 @@ export function LoginForm() {
           setRuntimeError(error.message);
           return;
         }
+        markReturningUserClient();
         router.push(nextPath);
         router.refresh();
       } else {
@@ -185,6 +199,7 @@ export function LoginForm() {
           setRuntimeError(error.message);
           return;
         }
+        markReturningUserClient();
         if (data.session) {
           router.push(nextPath);
           router.refresh();

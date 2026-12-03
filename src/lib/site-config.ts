@@ -1,4 +1,5 @@
 const DEFAULT_APP_URL = "https://app.tryflake.com";
+const DEFAULT_MARKETING_URL = "https://tryflake.com";
 
 /**
  * Safely normalizes an env-provided URL or bare hostname into an origin string
@@ -38,7 +39,10 @@ export function getAppUrl(): string {
  * (e.g. `https://yourdomain.com`), or null if not yet configured.
  */
 export function getMarketingUrl(): string | null {
-  return normalizeOriginUrl(process.env.NEXT_PUBLIC_MARKETING_URL);
+  return (
+    normalizeOriginUrl(process.env.NEXT_PUBLIC_MARKETING_URL) ||
+    DEFAULT_MARKETING_URL
+  );
 }
 
 export function getAppHostname(): string {

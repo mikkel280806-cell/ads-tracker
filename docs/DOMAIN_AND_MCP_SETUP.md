@@ -36,7 +36,29 @@ Når du laver landing pagen i Framer:
 2. Indtast **`tryflake.com`** (og `www.tryflake.com`).
 3. Tilføj **kun** de DNS-records Framer viser for `@` og `www` i GoDaddy.
 4. **Rør ikke `app`-CNAME'en!** Så kører `tryflake.com` i Framer og `app.tryflake.com` på Vercel uden konflikter.
-5. Link alle **"Log in" / "Open App"** knapper i Framer til `https://app.tryflake.com`.
+5. Link **"Log in"** knapper i Framer til `https://app.tryflake.com/login` (og **"Sign up"** / **"Get Started"** til `https://app.tryflake.com/login`).
+
+### 3.1 Automatisk redirect fra `tryflake.com` til `app.tryflake.com` for brugere med konto
+
+Når en bruger har logget ind i Flake én gang, sætter appen en 1-års cookie på tværs af subdomænerne: `flake_returning=1; Domain=.tryflake.com`.
+
+- Hvis en **ny besøgende** (uden cookie og uden login) rammer `https://app.tryflake.com`, bliver de automatisk sendt tilbage til `https://tryflake.com`.
+- Hvis en **eksisterende bruger** (med `flake_returning=1`) rammer `https://app.tryflake.com` med en udløbet session, sendes de direkte til `https://app.tryflake.com/login` (aldrig tilbage på landeren).
+- For at `https://tryflake.com` (Framer) automatisk sender eksisterende brugere direkte ind i `https://app.tryflake.com`, indsæt denne snippet i **Framer → Site Settings → General → Custom Code → Start of `<head>` tag**:
+
+```html
+<script>
+(function(){
+  var q = window.location.search;
+  if (q.indexOf('stay=1') !== -1 || q.indexOf('noredirect=1') !== -1) return;
+  if (/(?:^|;\s*)flake_returning=1(?:;|$)/.test(document.cookie)) {
+    window.location.replace('https://app.tryflake.com');
+  }
+})();
+</script>
+```
+
+> **Tip:** Vil du som indlogget bruger stadig besøge landeren uden at blive viderestillet, åbn blot `https://tryflake.com/?stay=1`.
 
 ---
 
