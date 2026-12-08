@@ -1,7 +1,18 @@
-import { NextRequest, NextResponse } from "next/server";
+import { after, NextRequest, NextResponse } from "next/server";
 import { getSupabaseServerClient } from "@/lib/supabase";
 import { SEED_ADS, SEED_BRANDS } from "@/lib/seed-data";
+import {
+  enrichAndPersistAd,
+  hasRichTaxonomy,
+  isGeminiConfigured,
+} from "@/lib/ai-enrichment";
+import {
+  DEFAULT_LIKES_FOLDER,
+  ensureLikesFolder,
+  LIKES_FOLDER_ID,
+} from "@/lib/folder-tree";
 import type { Ad, Board, Brand } from "@/lib/types";
+import { isVideoMediaUrl } from "@/lib/url-parser";
 
 const CUSTOM_MEDIA_BRAND_ID = "custom-media";
 
@@ -74,12 +85,16 @@ function toBrandRow(brand: Brand) {
 
 function toAdRow(ad: Ad) {
   const safeBrandId = isCustomMediaAd(ad) ? CUSTOM_MEDIA_BRAND_ID : ad.brand_id;
+  const normalizedMediaType =
+    ad.media_type !== "carousel" && isVideoMediaUrl(ad.media_url)
+      ? "video"
+      : ad.media_type;
   return {
     id: ad.id,
     brand_id: safeBrandId,
     brand_name: ad.brand_name,
     market: ad.market || "US",
-    media_type: ad.media_type,
+    media_type: normalizedMediaType,
     display_format: ad.display_format || null,
     headline: ad.headline || "",
     primary_text: ad.primary_text || "",
@@ -92,7 +107,7 @@ function toAdRow(ad: Ad) {
     duplicated_count: ad.duplicated_count ?? null,
     board_ids: ad.board_ids || [],
     user_notes: ad.user_notes || "",
-    payload: { ...ad, brand_id: safeBrandId },
+    payload: { ...ad, brand_id: safeBrandId, media_type: normalizedMediaType },
   };
 }
 
@@ -102,8 +117,25 @@ function toFolderRow(board: Board) {
     name: board.name,
     description: board.description || "",
     accent_color: board.accent_color || "#0027eb",
+    parent_id: board.parent_id || null,
     created_at: board.created_at || new Date().toISOString(),
   };
+}
+
+async function ensureLikesFolderInDb(
+  supabase: NonNullable<ReturnType<typeof getSupabaseServerClient>>,
+  folders: Board[]
+): Promise<Board[]> {
+  if (!folders.some((f) => f.id === LIKES_FOLDER_ID)) {
+    try {
+      await supabase
+        .from("adtrack_folders")
+        .upsert(toFolderRow(DEFAULT_LIKES_FOLDER), { onConflict: "id" });
+    } catch {
+      // ignore non-fatal seed race
+    }
+  }
+  return ensureLikesFolder(folders);
 }
 
 export async function GET(request: NextRequest) {
@@ -294,7 +326,7 @@ export async function GET(request: NextRequest) {
           .order("active_ads_count", { ascending: false }),
         supabase
           .from("adtrack_folders")
-          .select("id, name, description, accent_color, created_at")
+          .select("id, name, description, accent_color, parent_id, created_at")
           .order("created_at", { ascending: true }),
         supabase
           .from("adtrack_ads")
@@ -334,7 +366,10 @@ export async function GET(request: NextRequest) {
       const brands = (brandsRes.data || [])
         .map((r) => r.payload as Brand)
         .filter((b) => b && b.id !== CUSTOM_MEDIA_BRAND_ID && b.is_tracked !== false);
-      const folders = (foldersRes.data || []) as Board[];
+      const folders = await ensureLikesFolderInDb(
+        supabase,
+        (foldersRes.data || []) as Board[]
+      );
 
       const seenAdIds = new Set<string>();
       const ads: Ad[] = [];
@@ -375,7 +410,7 @@ export async function GET(request: NextRequest) {
       fetchAllAdsParallel(),
       supabase
         .from("adtrack_folders")
-        .select("id, name, description, accent_color, created_at")
+        .select("id, name, description, accent_color, parent_id, created_at")
         .order("created_at", { ascending: true }),
     ]);
 
@@ -395,7 +430,10 @@ export async function GET(request: NextRequest) {
       .map((r) => r.payload as Brand)
       .filter((b) => b && b.id !== CUSTOM_MEDIA_BRAND_ID && b.is_tracked !== false);
     let ads = (adsRes.data || []).map((r) => r.payload as Ad);
-    let folders = (foldersRes.data || []) as Board[];
+    const folders = await ensureLikesFolderInDb(
+      supabase,
+      (foldersRes.data || []) as Board[]
+    );
 
     // Incrementally sync missing OR meta_page_id-corrected OR stale-ad catalog brands/ads into Supabase
     const existingById = new Map(brands.map((b) => [b.id, b]));
@@ -568,6 +606,25 @@ export async function POST(request: NextRequest) {
           .from("adtrack_ads")
           .upsert(body.ads.map(toAdRow), { onConflict: "id" });
         if (aErr) throw aErr;
+
+        if (isGeminiConfigured()) {
+          const candidates = body.ads
+            .filter((ad) => !hasRichTaxonomy(ad.ai_analysis))
+            .slice(0, 10);
+          if (candidates.length > 0) {
+            after(async () => {
+              const queue = [...candidates];
+              const workers = Array.from({ length: 2 }, async () => {
+                while (queue.length > 0) {
+                  const nextAd = queue.shift();
+                  if (!nextAd) break;
+                  await enrichAndPersistAd(nextAd).catch(() => {});
+                }
+              });
+              await Promise.all(workers);
+            });
+          }
+        }
       }
     }
 
@@ -579,6 +636,17 @@ export async function POST(request: NextRequest) {
         .from("adtrack_ads")
         .upsert(toAdRow(body.ad), { onConflict: "id" });
       if (error) throw error;
+
+      if (
+        isGeminiConfigured() &&
+        !isCustomMediaAd(body.ad) &&
+        !hasRichTaxonomy(body.ad.ai_analysis)
+      ) {
+        const targetAd = body.ad;
+        after(async () => {
+          await enrichAndPersistAd(targetAd).catch(() => {});
+        });
+      }
     }
 
     if (body.action === "delete_ad" && body.adId) {
@@ -597,6 +665,9 @@ export async function POST(request: NextRequest) {
     }
 
     if (body.action === "delete_folder" && body.folderId) {
+      if (body.folderId === LIKES_FOLDER_ID) {
+        return NextResponse.json({ ok: true, synced: true, protected: true });
+      }
       const { error } = await supabase
         .from("adtrack_folders")
         .delete()

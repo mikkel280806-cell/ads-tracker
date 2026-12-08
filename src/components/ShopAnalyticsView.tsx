@@ -23,6 +23,7 @@ import {
   Percent,
   RefreshCw,
   Search,
+  Send,
   ShieldCheck,
   Sparkles,
   Star,
@@ -65,6 +66,7 @@ interface ShopAnalyticsViewProps {
   onToggleBoard: (adId: string, boardId: string) => void;
   onToggleBrandFolder: (brandId: string, boardId: string) => void;
   onUpdateBrand: (brandId: string, patch: Partial<Brand>, freshAds?: Ad[]) => void;
+  onShareBrand?: (brand: Brand) => void;
 }
 
 type MainTab = "analytics" | "meta_ads" | "products";
@@ -614,6 +616,7 @@ export function ShopAnalyticsView({
   onToggleBoard,
   onToggleBrandFolder,
   onUpdateBrand: _onUpdateBrand,
+  onShareBrand,
 }: ShopAnalyticsViewProps) {
   void _onUpdateBrand;
   const [mainTab, setMainTab] = useState<MainTab>("analytics");
@@ -621,6 +624,7 @@ export function ShopAnalyticsView({
   const [metaSort, setMetaSort] = useState<"top" | "reach" | "longest" | "duplicated">("top");
   const [creativeFormat, setCreativeFormat] = useState<"all" | "video" | "image" | "carousel">("all");
   const [hookCategoryFilter, setHookCategoryFilter] = useState<string>("all");
+  const [logoFailed, setLogoFailed] = useState(false);
 
   const [trafficRange, setTrafficRange] = useState<"3M" | "6M" | "ALL">("ALL");
   const [adsRange, setAdsRange] = useState<"3M" | "6M" | "ALL">("ALL");
@@ -1052,12 +1056,13 @@ export function ShopAnalyticsView({
             </button>
 
             <div className="flex h-11 w-11 items-center justify-center overflow-hidden rounded-xl border border-[#E2E6EF] bg-white shadow-xs">
-              {brand.logo_url ? (
+              {brand.logo_url && !brand.logo_url.startsWith("data:,") && !logoFailed ? (
                 /* eslint-disable-next-line @next/next/no-img-element */
                 <img
                   src={brand.logo_url}
                   alt={brand.name}
-                  className="h-7 w-7 object-contain"
+                  onError={() => setLogoFailed(true)}
+                  className="h-full w-full object-cover"
                 />
               ) : (
                 <span className="font-display text-sm font-bold text-[#334155]">
@@ -1098,6 +1103,16 @@ export function ShopAnalyticsView({
 
           {/* Right Action Controls */}
           <div className="flex flex-wrap items-center gap-2">
+            {onShareBrand && (
+              <button
+                type="button"
+                onClick={() => onShareBrand(brand)}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-[#E2E6EF] bg-white px-3.5 py-2 text-xs font-semibold text-[#0F172A] transition-colors hover:border-[#CBD5E1] hover:bg-[#F8FAFC]"
+              >
+                <Send className="h-3.5 w-3.5" />
+                Send
+              </button>
+            )}
             {brand.meta_ad_library_url && (
               <a
                 href={brand.meta_ad_library_url}

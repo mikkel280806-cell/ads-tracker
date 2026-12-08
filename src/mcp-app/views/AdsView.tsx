@@ -9,7 +9,9 @@ import { IconPlay } from "../icons";
 function getDomainFavicon(websiteUrl?: string | null): string | null {
   if (!websiteUrl) return null;
   try {
-    const u = new URL(websiteUrl.startsWith("http") ? websiteUrl : `https://${websiteUrl}`);
+    const u = new URL(
+      websiteUrl.startsWith("http") ? websiteUrl : `https://${websiteUrl}`
+    );
     const host = u.hostname.toLowerCase().replace(/^www\./, "");
     if (!host || !host.includes(".")) return null;
     return `https://www.google.com/s2/favicons?domain=${encodeURIComponent(host)}&sz=128`;
@@ -24,16 +26,21 @@ export function BrandAvatar({
   websiteUrl,
   initials,
   color,
-  round = false,
+  size = "sm",
+  round = true,
 }: {
   name: string;
   logoUrl?: string | null;
   websiteUrl?: string | null;
   initials?: string;
   color?: string;
+  size?: "sm" | "md" | "lg";
   round?: boolean;
 }) {
-  const [stage, setStage] = useState<"primary" | "favicon" | "initials">("primary");
+  const [stage, setStage] = useState<"primary" | "favicon" | "initials">(
+    "primary"
+  );
+  const sizeClass = ` flk-avatar-${size}`;
   const shapeClass = round ? " flk-avatar-round" : "";
   const faviconUrl = getDomainFavicon(websiteUrl);
   const activeSrc =
@@ -48,7 +55,7 @@ export function BrandAvatar({
       <img
         src={activeSrc}
         alt={name}
-        className={`flk-avatar${shapeClass}`}
+        className={`flk-avatar${sizeClass}${shapeClass}`}
         onError={() => {
           if (stage === "primary" && faviconUrl && logoUrl !== faviconUrl) {
             setStage("favicon");
@@ -61,8 +68,8 @@ export function BrandAvatar({
   }
   return (
     <span
-      className={`flk-avatar-fallback${shapeClass}`}
-      style={{ backgroundColor: color || "#18181b" }}
+      className={`flk-avatar-fallback${sizeClass}${shapeClass}`}
+      style={{ backgroundColor: color || "#0027eb" }}
     >
       {(initials || name.slice(0, 2)).toUpperCase()}
     </span>
@@ -96,6 +103,10 @@ export function AdCardItem({
     !imgFailed && !isPlayableVideo && ad.media_type !== "video"
       ? ad.media_url || ""
       : "";
+  const carouselCount =
+    ad.carousel_cards_count && ad.carousel_cards_count > 1
+      ? ad.carousel_cards_count
+      : 0;
 
   const openDetail = () => {
     void ctx.callTool("get_ad_details", { ad_id: ad.id });
@@ -112,7 +123,7 @@ export function AdCardItem({
   };
 
   return (
-    <article className="flk-ad-card">
+    <article className="flk-card flk-card-interactive flk-ad-card">
       {/* Simplified Flake Card Header: Round Avatar + #1/#2/#3 Medal + Brand + Green-Dot Days Pill */}
       <div className="flk-ad-header">
         <button
@@ -124,8 +135,10 @@ export function AdCardItem({
           <div className="flk-ad-avatar-wrap">
             <BrandAvatar
               round
+              size="sm"
               name={ad.brand_name}
               logoUrl={ad.brand_logo_url}
+              websiteUrl={ad.landing_page_url}
               initials={ad.brand_avatar_initials}
               color={ad.brand_avatar_color}
             />
@@ -200,6 +213,10 @@ export function AdCardItem({
             </div>
           )}
 
+          {carouselCount > 0 && (
+            <span className="flk-media-badge">1/{carouselCount}</span>
+          )}
+
           {/* Centered translucent frosted Play button for videos before playing */}
           {isPlayableVideo && !playing && (
             <button
@@ -229,6 +246,8 @@ export function AdsView({
   filters,
   ads,
   folder,
+  breadcrumb,
+  subfolders,
   ctx,
 }: {
   mode: "ads" | "leaderboard" | "folder_ads";
@@ -249,6 +268,8 @@ export function AdsView({
   ads: McpAdSummary[];
   folders: McpFolder[];
   folder?: McpFolder;
+  breadcrumb?: Array<{ id: string; name: string }>;
+  subfolders?: McpFolder[];
   ctx: AppActionsContext;
 }) {
   const effectiveLimit = Math.min(15, Math.max(1, limit || 8));
@@ -314,8 +335,87 @@ export function AdsView({
   return (
     <div className="flk-stack">
       {folder && (
-        <div className="flk-context-head">
-          <span className="flk-context-title">{folder.name}</span>
+        <div className="flk-stack" style={{ gap: 8 }}>
+          <div className="flk-breadcrumb">
+            <button
+              type="button"
+              className="flk-breadcrumb-btn"
+              onClick={() => void ctx.callTool("list_folders", {})}
+            >
+              Mapper
+            </button>
+            {(breadcrumb && breadcrumb.length > 0
+              ? breadcrumb
+              : [{ id: folder.id, name: folder.name }]
+            ).map((crumb, idx, arr) => {
+              const isLast = idx === arr.length - 1;
+              return (
+                <React.Fragment key={crumb.id}>
+                  <span className="flk-breadcrumb-sep">/</span>
+                  {isLast ? (
+                    <span className="flk-breadcrumb-current">
+                      <span
+                        style={{
+                          width: 7,
+                          height: 7,
+                          borderRadius: 9999,
+                          backgroundColor: folder.accent_color || "#0027eb",
+                          flexShrink: 0,
+                        }}
+                      />
+                      <span>{crumb.name}</span>
+                      <span className="flk-muted" style={{ fontWeight: 500 }}>
+                        {totalMatched}
+                      </span>
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      className="flk-breadcrumb-btn"
+                      onClick={() =>
+                        void ctx.callTool("get_folder_ads", {
+                          folder_id: crumb.id,
+                        })
+                      }
+                    >
+                      {crumb.name}
+                    </button>
+                  )}
+                </React.Fragment>
+              );
+            })}
+          </div>
+
+          {subfolders && subfolders.length > 0 && (
+            <div className="flk-subfolder-strip">
+              {subfolders.map((sub) => (
+                <button
+                  key={sub.id}
+                  type="button"
+                  className="flk-pill flk-pill-btn"
+                  onClick={() =>
+                    void ctx.callTool("get_folder_ads", {
+                      folder_id: sub.id,
+                    })
+                  }
+                >
+                  <span
+                    style={{
+                      width: 6,
+                      height: 6,
+                      borderRadius: 9999,
+                      backgroundColor: sub.accent_color || "#0027eb",
+                      flexShrink: 0,
+                    }}
+                  />
+                  <span>{sub.name}</span>
+                  <span className="flk-muted">
+                    {sub.total_ads_count ?? sub.saved_ads_count ?? 0}
+                  </span>
+                </button>
+              ))}
+            </div>
+          )}
         </div>
       )}
 

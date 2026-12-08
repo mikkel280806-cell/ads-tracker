@@ -37,13 +37,14 @@ Flake connects directly to your tracked DTC/e-commerce shop catalog and Postgres
 | Top winning ads for a brand or market | \`get_winning_ads_leaderboard\` | \`{ brand: "Bloon Paris", limit: 8 }\` or \`{ market: "DK", limit: 8 }\` |
 | Filtered ad search (keyword, format, reach, LP) | \`search_ads\` | \`{ query: "sleep", media_type: "video", scaled_only: true, limit: 8 }\` |
 | Deep-dive on 1 specific ad (copy, transcript, audience) | \`get_ad_details\` | \`{ ad_id: "..." }\` |
+| AI creative analysis (renders card UI) | \`ai_analyze_ad\` | \`{ ad_id: "..." }\` |
 | Full brand dossier (revenue, AOV, apps, offers, top ads) | \`get_shop_intelligence\` | \`{ brand: "Bloon Paris" }\` |
 | Browse shops with 30d ad velocity & sparklines | \`list_shops\` | \`{ market: "DK", sort_by: "active_ads", limit: 8 }\` |
 | Extract 0–3s spoken hooks & dedicated LPs | \`get_shop_hooks_and_funnels\` | \`{ brand: "Bloon Paris", limit: 8 }\` |
 | Side-by-side benchmark of 2–5 shops | \`compare_shops\` | \`{ brands: ["Brand A", "Brand B"] }\` |
 | Catalog totals & top overview | \`get_catalog_overview\` | \`{}\` |
-| Browse swipe-file folders & saved ads | \`list_folders\`, \`get_folder_ads\` | \`{ folder_name: "Hooks" }\` |
-| Save/tag/organize creatives | \`manage_folder\`, \`save_ad_to_folder\`, \`update_ad_notes\` | \`{ action: "add", ad_id, folder_name }\` |
+| Browse swipe-file folders & subfolders | \`list_folders\`, \`get_folder_ads\` | \`{ folder_name: "Winning Ads / Hooks", include_subfolders: true }\` |
+| Save/move/organize folders & creatives | \`manage_folder\`, \`save_ad_to_folder\`, \`update_ad_notes\` | \`{ action: "create" \\| "move", name, parent_name }\` / \`{ action: "add", ad_id, folder_name }\` |
 | Live video transcription / LP audit | \`transcribe_ad_video\`, \`audit_landing_page\` | \`{ ad_id }\` / \`{ url }\` |
 | Scout a brand not yet tracked / import Reel or Ad URL | \`scout_brand\`, \`import_ad_link\` | \`{ query: "domain.com" }\` / \`{ url }\` |
 

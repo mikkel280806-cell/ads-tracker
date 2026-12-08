@@ -1,4 +1,5 @@
 import { connection, NextResponse, type NextRequest } from "next/server";
+import { setLoggedInCookie } from "@/lib/supabase/returning";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 
 export async function POST(request: NextRequest) {
@@ -18,10 +19,15 @@ export async function POST(request: NextRequest) {
     contentType.includes("application/x-www-form-urlencoded") ||
     contentType.includes("multipart/form-data")
   ) {
-    return NextResponse.redirect(new URL("/login", request.nextUrl.origin), 303);
+    const response = NextResponse.redirect(
+      new URL("/login", request.nextUrl.origin),
+      303
+    );
+    setLoggedInCookie(response, request, false);
+    return response;
   }
 
-  return NextResponse.json(
+  const response = NextResponse.json(
     { ok: true },
     {
       status: 200,
@@ -30,4 +36,6 @@ export async function POST(request: NextRequest) {
       },
     }
   );
+  setLoggedInCookie(response, request, false);
+  return response;
 }

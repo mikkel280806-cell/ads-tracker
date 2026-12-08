@@ -1,19 +1,20 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   Brain,
   ChevronDown,
   ChevronUp,
   Eye,
+  Film,
+  GitBranch,
   KeyRound,
   Layers,
-  RefreshCw,
-  Sparkles,
+  Tag,
   Target,
   User,
 } from "lucide-react";
-import type { Ad, AdAiAnalysis } from "@/lib/types";
+import type { Ad, AdAiAnalysis, AdFunnelStage } from "@/lib/types";
 
 interface AiAnalysisPanelProps {
   ad: Ad;
@@ -323,73 +324,94 @@ function AnalysisSkeleton() {
   );
 }
 
+function formatFunnelStageLabel(stage?: AdFunnelStage | string): string {
+  switch ((stage || "").toUpperCase()) {
+    case "TOF":
+      return "Top of Funnel (TOF)";
+    case "MOF":
+      return "Middle of Funnel (MOF)";
+    case "BOF":
+      return "Bottom of Funnel (BOF)";
+    default:
+      return stage || "—";
+  }
+}
+
 export function AiAnalysisPanel({ ad, onUpdateAd }: AiAnalysisPanelProps) {
-  const [loading, setLoading] = useState(false);
   const [unconfiguredMsg, setUnconfiguredMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [targetExpanded, setTargetExpanded] = useState(false);
+  const fetchedIdsRef = useRef<Set<string>>(new Set());
 
   const analysis = ad.ai_analysis;
 
-  const runAnalysis = async (force = false) => {
-    if (loading) return;
-    setLoading(true);
-    setErrorMsg(null);
-    setUnconfiguredMsg(null);
-
-    const targetAdId = ad.id;
-    try {
-      const res = await fetch("/api/ai-analysis", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          adId: ad.id,
-          ad,
-          force,
-        }),
-      });
-      const data = await res.json().catch(() => null);
-
-      if (!data) {
-        setErrorMsg("Kunne ikke læse svar fra AI-analyse endpoint.");
-        return;
-      }
-
-      if (data.configured === false) {
-        setUnconfiguredMsg(
-          data.message ||
-            "Tilføj GEMINI_API_KEY i .env.local eller Vercel Environment Variables for at køre live AI-analyse."
-        );
-        return;
-      }
-
-      if (data.ok && data.analysis) {
-        onUpdateAd(targetAdId, {
-          ai_analysis: data.analysis as AdAiAnalysis,
-          ai_analyzed_at:
-            data.analysis.analyzed_at || new Date().toISOString(),
-        });
-      } else {
-        setErrorMsg(
-          data.error ||
-            data.message ||
-            "AI-analysen kunne ikke gennemføres lige nu."
-        );
-      }
-    } catch {
-      setErrorMsg("Netværksfejl ved AI-analyse. Prøv igen om et øjeblik.");
-    } finally {
-      setLoading(false);
+  // Always-on automatic enrichment whenever an unanalyzed ad is opened (no manual button needed)
+  useEffect(() => {
+    if (analysis && analysis.creative_format && analysis.funnel_stage && analysis.awareness_level) {
+      return;
     }
-  };
+    if (fetchedIdsRef.current.has(ad.id)) {
+      return;
+    }
+    fetchedIdsRef.current.add(ad.id);
 
-  // State 1: Initial loading (no cached analysis yet)
-  if (loading && !analysis) {
+    let active = true;
+    const targetAdId = ad.id;
+
+    fetch("/api/ai-analysis", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        adId: ad.id,
+        ad,
+        force: false,
+      }),
+    })
+      .then((res) => res.json().catch(() => null))
+      .then((data) => {
+        if (!active) return;
+        if (!data) {
+          setErrorMsg("Kunne ikke hente automatisk AI-berigelse lige nu.");
+          return;
+        }
+        if (data.configured === false) {
+          setUnconfiguredMsg(
+            data.message ||
+              "Automatisk AI-analyse og multimodal berigelse aktiveres, så snart GEMINI_API_KEY er tilføjet."
+          );
+          return;
+        }
+        if (data.ok && data.analysis) {
+          onUpdateAd(targetAdId, {
+            ai_analysis: data.analysis as AdAiAnalysis,
+            ai_analyzed_at:
+              data.analysis.analyzed_at || new Date().toISOString(),
+          });
+        } else if (!analysis) {
+          setErrorMsg(
+            data.error ||
+              data.message ||
+              "AI-analysen kunne ikke gennemføres lige nu."
+          );
+        }
+      })
+      .catch(() => {
+        if (!active || analysis) return;
+        setErrorMsg("Netværksfejl ved automatisk AI-berigelse.");
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [ad, analysis, onUpdateAd]);
+
+  // State 1: Initial automatic enrichment running (no manual button)
+  if (!analysis && !unconfiguredMsg && !errorMsg) {
     return <AnalysisSkeleton />;
   }
 
-  // State 2: Unconfigured GEMINI_API_KEY (graceful non-crashing notice)
-  if (unconfiguredMsg && !analysis) {
+  // State 2: Graceful non-crashing notice while awaiting GEMINI_API_KEY or transient error
+  if (!analysis) {
     return (
       <div className="rounded-2xl border border-[#EAECEF] bg-white p-5">
         <div className="flex items-start gap-3">
@@ -398,102 +420,23 @@ export function AiAnalysisPanel({ ad, onUpdateAd }: AiAnalysisPanelProps) {
           </div>
           <div className="min-w-0 flex-1">
             <h3 className="font-display text-[14px] font-bold text-[#0F172A]">
-              AI Analysis mangler Gemini API-nøgle
+              {unconfiguredMsg ? "AI Enrichment afventer Gemini API-nøgle" : "AI Enrichment"}
             </h3>
             <p className="mt-1 text-[12.5px] leading-relaxed text-[#64748B]">
-              {unconfiguredMsg}
+              {unconfiguredMsg || errorMsg}
             </p>
-            <div className="mt-3 rounded-xl border border-[#EAECEF] bg-[#F8FAFC] px-3 py-2 font-mono-num text-[11px] text-[#334155]">
-              GEMINI_API_KEY=AIza...
-            </div>
-            <div className="mt-3.5 flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => void runAnalysis(false)}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-[#E6E9F0] bg-white px-3 py-1.5 text-[12px] font-semibold text-[#0F172A] transition-colors hover:border-[#CBD5E1] hover:bg-[#FAFBFD]"
-              >
-                <RefreshCw className="h-3.5 w-3.5 text-[#475569]" />
-                Prøv igen
-              </button>
-            </div>
+            {unconfiguredMsg && (
+              <div className="mt-3 rounded-xl border border-[#EAECEF] bg-[#F8FAFC] px-3 py-2 font-mono-num text-[11px] text-[#334155]">
+                GEMINI_API_KEY=AIza...
+              </div>
+            )}
           </div>
         </div>
       </div>
     );
   }
 
-  // State 3: Not yet analyzed — clean inviting CTA card
-  if (!analysis) {
-    const previewOuter = polygonPoints(RADAR_AXES.map(() => 64));
-    const previewInner = polygonPoints(RADAR_AXES.map(() => 36));
-    const previewSample = polygonPoints([56, 48, 38, 22, 52, 32]);
-
-    return (
-      <div className="rounded-2xl border border-[#ECEFF5] bg-white p-5">
-        <div className="flex items-center gap-2">
-          <Brain className="h-4 w-4 text-[#0F172A]" />
-          <h3 className="font-display text-[14px] font-bold text-[#0F172A]">
-            AI Analysis
-          </h3>
-        </div>
-
-        <div className="my-5 flex flex-col items-center text-center">
-          {/* Subtle wireframe hexagon preview */}
-          <svg
-            viewBox={`0 0 ${SVG_SIZE} ${SVG_SIZE}`}
-            className="mb-3 h-[112px] w-[112px] opacity-80"
-            aria-hidden="true"
-          >
-            <polygon
-              points={previewOuter}
-              fill="#FAFBFD"
-              stroke="#E2E6EF"
-              strokeWidth={1.25}
-            />
-            <polygon
-              points={previewInner}
-              fill="none"
-              stroke="#ECEFF5"
-              strokeWidth={1}
-            />
-            <polygon
-              points={previewSample}
-              fill="rgba(0, 39, 235, 0.08)"
-              stroke="rgba(0, 39, 235, 0.35)"
-              strokeWidth={1.5}
-              strokeDasharray="3 3"
-            />
-          </svg>
-
-          <p className="max-w-[280px] text-[13px] font-semibold text-[#0F172A]">
-            Afkod creative, psykologi og målgruppe
-          </p>
-          <p className="mt-1 max-w-[290px] text-[12px] leading-relaxed text-[#64748B]">
-            Analyserer 6 psykologiske drivere, Content Style, Creative Target,
-            Persona og Visual Hook på få sekunder.
-          </p>
-
-          {errorMsg && (
-            <p className="mt-3 w-full rounded-xl border border-[#FECDD3] bg-[#FFF1F2] px-3 py-2 text-[11.5px] font-medium text-[#BE123C]">
-              {errorMsg}
-            </p>
-          )}
-
-          <button
-            type="button"
-            onClick={() => void runAnalysis(false)}
-            disabled={loading}
-            className="adtrack-btn-primary mt-4 inline-flex items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-[12.5px] font-semibold text-white disabled:opacity-60"
-          >
-            <Sparkles className="h-3.5 w-3.5" />
-            Kør AI Analyse
-          </button>
-        </div>
-      </div>
-    );
-  }
-
-  // State 4: Cached or freshly completed Foreplay-grade AI Analysis
+  // State 3: Always-on Data Enrichment + Foreplay-grade AI Analysis
   const targetText = analysis.creative_target || "";
   const isLongTarget = targetText.length > 96;
   const visibleTargetText =
@@ -505,42 +448,110 @@ export function AiAnalysisPanel({ ad, onUpdateAd }: AiAnalysisPanelProps) {
     ? analysis.key_takeaways.filter(Boolean).slice(0, 5)
     : [];
 
+  const visualTags = Array.from(
+    new Set([
+      ...(Array.isArray(analysis.visual_style) ? analysis.visual_style : []),
+      ...(Array.isArray(analysis.visual_tags) ? analysis.visual_tags : []),
+    ])
+  ).slice(0, 10);
+
   return (
     <div className="space-y-3.5">
-      {/* Main AI Analysis Radar + Content Style Card */}
-      <div
-        className={`rounded-2xl border border-[#ECEFF5] bg-white p-4 transition-opacity ${
-          loading ? "opacity-70" : "opacity-100"
-        }`}
-      >
-        <div className="mb-3 flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <Brain className="h-4 w-4 text-[#0F172A]" />
-            <h3 className="font-display text-[14px] font-bold text-[#0F172A]">
-              AI Analysis
-            </h3>
+      {/* Creative Taxonomy & Funnel Enrichment Card */}
+      {(analysis.creative_format ||
+        analysis.funnel_stage ||
+        analysis.awareness_level ||
+        analysis.scene_description ||
+        visualTags.length > 0) && (
+        <div className="space-y-3 rounded-2xl border border-[#ECEFF5] bg-white p-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Film className="h-4 w-4 text-[#0F172A]" />
+              <h3 className="font-display text-[14px] font-bold text-[#0F172A]">
+                Creative Data Enrichment
+              </h3>
+            </div>
+            {analysis.is_ai_generated === "yes" && (
+              <span className="rounded-md bg-[#0027eb]/[0.08] px-2 py-0.5 text-[10.5px] font-semibold text-[#0027eb]">
+                AI-Generated
+              </span>
+            )}
+            {analysis.is_ai_generated === "no" && (
+              <span className="rounded-md bg-[#F1F5F9] px-2 py-0.5 text-[10.5px] font-semibold text-[#475569]">
+                Live Action / Filmed
+              </span>
+            )}
           </div>
 
-          <button
-            type="button"
-            data-no-glass="true"
-            disabled={loading}
-            onClick={() => void runAnalysis(true)}
-            title="Kør ny AI-analyse"
-            className="inline-flex items-center gap-1.5 rounded-lg px-2 py-1 text-[11.5px] font-medium text-[#64748B] transition-colors hover:bg-[#F5F7FA] hover:text-[#0F172A] disabled:opacity-50"
-          >
-            <RefreshCw
-              className={`h-3 w-3 ${loading ? "animate-spin text-[#0027eb]" : ""}`}
-            />
-            {loading ? "Analyserer..." : "Genanalyser"}
-          </button>
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+            {analysis.creative_format && (
+              <div className="rounded-xl border border-[#ECEFF5] bg-[#FAFBFD] px-3 py-2">
+                <p className="text-[10.5px] font-medium uppercase tracking-wider text-[#64748B]">
+                  Format
+                </p>
+                <p className="mt-0.5 truncate text-[12.5px] font-semibold text-[#0F172A]">
+                  {analysis.creative_format}
+                </p>
+              </div>
+            )}
+            {analysis.funnel_stage && (
+              <div className="rounded-xl border border-[#ECEFF5] bg-[#FAFBFD] px-3 py-2">
+                <p className="flex items-center gap-1 text-[10.5px] font-medium uppercase tracking-wider text-[#64748B]">
+                  <GitBranch className="h-3 w-3" />
+                  Funnel
+                </p>
+                <p className="mt-0.5 truncate text-[12.5px] font-semibold text-[#0F172A]">
+                  {formatFunnelStageLabel(analysis.funnel_stage)}
+                </p>
+              </div>
+            )}
+            {analysis.awareness_level && (
+              <div className="rounded-xl border border-[#ECEFF5] bg-[#FAFBFD] px-3 py-2">
+                <p className="text-[10.5px] font-medium uppercase tracking-wider text-[#64748B]">
+                  Awareness
+                </p>
+                <p className="mt-0.5 truncate text-[12.5px] font-semibold text-[#0F172A]">
+                  {analysis.awareness_level}
+                </p>
+              </div>
+            )}
+          </div>
+
+          {analysis.scene_description && (
+            <div className="rounded-xl border border-[#F1F5F9] bg-[#FAFBFD] px-3 py-2.5">
+              <p className="mb-1 text-[10.5px] font-semibold uppercase tracking-wider text-[#64748B]">
+                Hvad sker der i annoncen
+              </p>
+              <p className="text-[12px] leading-relaxed text-[#334155]">
+                {analysis.scene_description}
+              </p>
+            </div>
+          )}
+
+          {visualTags.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              <Tag className="h-3 w-3 shrink-0 text-[#94A3B8]" />
+              {visualTags.map((tag) => (
+                <span
+                  key={tag}
+                  className="rounded-md border border-[#E6E9F0] bg-[#FAFBFD] px-2 py-0.5 text-[11px] font-medium text-[#475569]"
+                >
+                  {tag}
+                </span>
+              ))}
+            </div>
+          )}
         </div>
+      )}
 
-        {(errorMsg || unconfiguredMsg) && (
-          <div className="mb-3 rounded-xl border border-[#EAECEF] bg-[#F8FAFC] px-3 py-2 text-[11.5px] text-[#475569]">
-            {unconfiguredMsg || errorMsg}
-          </div>
-        )}
+      {/* Main AI Analysis Radar + Content Style Card */}
+      <div className="rounded-2xl border border-[#ECEFF5] bg-white p-4">
+        <div className="mb-3 flex items-center gap-2">
+          <Brain className="h-4 w-4 text-[#0F172A]" />
+          <h3 className="font-display text-[14px] font-bold text-[#0F172A]">
+            AI Analysis
+          </h3>
+        </div>
 
         {/* 6-Axis Psychological Driver Radar */}
         <RadarChart scores={analysis.scores} />

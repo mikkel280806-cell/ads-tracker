@@ -21,6 +21,7 @@ const updateProfileSchema = z.object({
     .max(120, "Rolle må højst være 120 tegn.")
     .optional(),
   default_market: z.enum(["ALL", "DK", "US"]).optional(),
+  preferred_language: z.enum(["en"]).optional(),
 });
 
 interface ProfileRow {
@@ -31,6 +32,7 @@ interface ProfileRow {
   company?: string | null;
   role?: string | null;
   default_market?: string | null;
+  preferred_language?: string | null;
   created_at: string | null;
   updated_at: string | null;
 }
@@ -78,6 +80,10 @@ function normalizeMarket(value: unknown): "ALL" | "DK" | "US" {
   return value === "DK" || value === "US" ? value : "ALL";
 }
 
+function normalizeLanguage(value: unknown): "en" {
+  return value === "en" ? "en" : "en";
+}
+
 function buildProfilePayload(
   user: {
     id: string;
@@ -103,6 +109,10 @@ function buildProfilePayload(
   const metaRole = typeof meta.role === "string" ? meta.role.trim() : "";
   const metaMarket =
     typeof meta.default_market === "string" ? meta.default_market : undefined;
+  const metaLanguage =
+    typeof meta.preferred_language === "string"
+      ? meta.preferred_language
+      : undefined;
 
   return {
     id: user.id,
@@ -112,6 +122,7 @@ function buildProfilePayload(
     company: row?.company ?? metaCompany,
     role: row?.role ?? metaRole,
     default_market: normalizeMarket(row?.default_market ?? metaMarket),
+    preferred_language: normalizeLanguage(row?.preferred_language ?? metaLanguage),
     created_at: row?.created_at || user.created_at || null,
     updated_at: row?.updated_at || null,
     providers: extractProviders(user),
@@ -125,7 +136,7 @@ async function fetchProfileRow(
   const extended = await supabase
     .from("adtrack_profiles")
     .select(
-      "id, email, full_name, avatar_url, company, role, default_market, created_at, updated_at"
+      "id, email, full_name, avatar_url, company, role, default_market, preferred_language, created_at, updated_at"
     )
     .eq("id", userId)
     .maybeSingle<ProfileRow>();
@@ -238,7 +249,7 @@ export async function PATCH(request: NextRequest) {
     );
   }
 
-  const { full_name, company, role, default_market } = parsed.data;
+  const { full_name, company, role, default_market, preferred_language } = parsed.data;
 
   // 1. Always persist onto Supabase Auth user_metadata (works across devices immediately)
   const nextMeta: Record<string, unknown> = {};
@@ -246,6 +257,7 @@ export async function PATCH(request: NextRequest) {
   if (company !== undefined) nextMeta.company = company || null;
   if (role !== undefined) nextMeta.role = role || null;
   if (default_market !== undefined) nextMeta.default_market = default_market;
+  if (preferred_language !== undefined) nextMeta.preferred_language = preferred_language;
 
   const { data: updatedAuth, error: authUpdateError } =
     await supabase.auth.updateUser({
@@ -268,6 +280,7 @@ export async function PATCH(request: NextRequest) {
   if (company !== undefined) extendedUpdate.company = company || null;
   if (role !== undefined) extendedUpdate.role = role || null;
   if (default_market !== undefined) extendedUpdate.default_market = default_market;
+  if (preferred_language !== undefined) extendedUpdate.preferred_language = preferred_language;
 
   let updatedRow: ProfileRow | null = null;
   if (Object.keys(extendedUpdate).length > 0) {
@@ -276,7 +289,7 @@ export async function PATCH(request: NextRequest) {
       .update(extendedUpdate)
       .eq("id", user.id)
       .select(
-        "id, email, full_name, avatar_url, company, role, default_market, created_at, updated_at"
+        "id, email, full_name, avatar_url, company, role, default_market, preferred_language, created_at, updated_at"
       )
       .maybeSingle<ProfileRow>();
 

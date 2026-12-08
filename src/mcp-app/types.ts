@@ -77,8 +77,13 @@ export interface McpFolder {
   name: string;
   description: string;
   accent_color: string;
+  parent_id?: string | null;
+  path?: string;
+  depth?: number;
+  child_folders_count?: number;
   created_at: string;
   saved_ads_count?: number;
+  total_ads_count?: number;
   preview_ads?: Array<{
     id: string;
     brand_name: string;
@@ -86,6 +91,42 @@ export interface McpFolder {
     headline: string;
     thumbnail_url?: string;
   }>;
+}
+
+export interface McpAdAiAnalysis {
+  scores: {
+    curiosity: number;
+    empowerment: number;
+    achievement: number;
+    fear: number;
+    urgency: number;
+    nurturance: number;
+  };
+  content_style: string;
+  creative_format?: string;
+  visual_style?: string[];
+  is_ai_generated?: "yes" | "no" | "uncertain";
+  funnel_stage?: "TOF" | "MOF" | "BOF";
+  awareness_level?:
+    | "Unaware"
+    | "Problem Aware"
+    | "Solution Aware"
+    | "Product Aware"
+    | "Most Aware";
+  scene_description?: string;
+  visual_tags?: string[];
+  creative_target: string;
+  persona: {
+    age_range: string;
+    gender: "Woman" | "Man" | "All";
+    summary: string;
+  };
+  hook_type: string;
+  visual_hook: string;
+  semantic_summary: string;
+  key_takeaways: string[];
+  model: string;
+  analyzed_at: string;
 }
 
 export interface McpShopDetail {
@@ -175,6 +216,8 @@ export interface McpShopDetail {
     tested_claims: Array<{ tag: string; text: string; ad_id: string }>;
   };
   top_5_ads: McpAdSummary[];
+  velocity_30d?: number | null;
+  sparkline?: number[];
   last_synced_at: string;
 }
 
@@ -185,6 +228,9 @@ export interface McpAdDetail {
   brand_name: string;
   brand_handle?: string;
   brand_logo_url?: string | null;
+  brand_avatar_initials?: string;
+  brand_avatar_color?: string;
+  brand_website_url?: string;
   market: string;
   source_type: string;
   source_url: string;
@@ -233,6 +279,7 @@ export interface McpAdDetail {
   } | null;
   transcript?: string | null;
   hook_0_3s?: string | null;
+  ai_analysis?: McpAdAiAnalysis | null;
   creative_analysis?: {
     activeDays: number;
     scalingTier: string;
@@ -255,7 +302,7 @@ export interface McpAdDetail {
   tags: string[];
   user_notes: string;
   is_favorite: boolean;
-  folders: Array<{ id: string; name: string }>;
+  folders: Array<{ id: string; name: string; path?: string }>;
   all_folders?: McpFolder[];
 }
 
@@ -329,6 +376,8 @@ export type FlakeViewPayload =
       view: "ad_detail";
       app_url: string;
       ad: McpAdDetail;
+      focus_section?: "overview" | "analysis";
+      analysis_notice?: string | null;
     }
   | {
       view: "hooks_funnels";
@@ -405,6 +454,8 @@ export type FlakeViewPayload =
       view: "folder_ads";
       app_url: string;
       folder: McpFolder;
+      breadcrumb?: Array<{ id: string; name: string }>;
+      subfolders?: McpFolder[];
       total_ads: number;
       ads: McpAdSummary[];
       folders: McpFolder[];
@@ -413,7 +464,7 @@ export type FlakeViewPayload =
       view: "folder_action";
       app_url: string;
       ok: boolean;
-      action: "created" | "updated" | "deleted";
+      action: "created" | "updated" | "moved" | "deleted";
       folder?: McpFolder;
       folder_id?: string;
       folders?: McpFolder[];
@@ -425,7 +476,7 @@ export type FlakeViewPayload =
       action: "add" | "remove";
       ad_id: string;
       ad?: McpAdSummary;
-      folder: { id: string; name: string };
+      folder: { id: string; name: string; path?: string };
       board_ids: string[];
       folders: McpFolder[];
     }
@@ -492,7 +543,7 @@ export type FlakeViewPayload =
       scrapedLive: boolean;
       ads: McpAdSummary[];
       saved_to_supabase: boolean;
-      folder?: { id: string; name: string } | null;
+      folder?: { id: string; name: string; path?: string } | null;
     }
   | {
       view: "error";
@@ -606,4 +657,77 @@ export function inferHookCategory(
     return "Curiosity & claim hook";
   }
   return "0–3s spoken hook";
+}
+
+const HIDDEN_SYSTEM_TAGS = new Set([
+  "dk",
+  "us",
+  "eu",
+  "global",
+  "custom-import",
+  "custom-upload",
+  "instagram",
+  "manual",
+  "meta_ad_library",
+]);
+
+export function isUserVisibleTag(tag: string): boolean {
+  const clean = tag.trim().replace(/^#/, "").toLowerCase();
+  if (!clean) return false;
+  return !HIDDEN_SYSTEM_TAGS.has(clean);
+}
+
+/**
+ * Formats dense voiceover transcripts or ad copy into crisp, readable paragraphs
+ * (preserving existing paragraph breaks, or grouping 2–3 sentences per paragraph).
+ */
+export function formatReadableScript(raw?: string | null): string[] {
+  const normalized = (raw || "").replace(/\r\n?/g, "\n").trim();
+  if (!normalized) return [];
+
+  const explicitParagraphs = normalized
+    .split(/\n{2,}/)
+    .map((p) => p.replace(/[ \t]+/g, " ").trim())
+    .filter(Boolean);
+
+  if (explicitParagraphs.length > 1) {
+    return explicitParagraphs;
+  }
+
+  // Respect single-newline stanza structure if there are explicit short line breaks
+  const singleLines = normalized
+    .split(/\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+  if (singleLines.length >= 2 && singleLines.length <= 12) {
+    return singleLines;
+  }
+
+  const singleBlock = normalized.replace(/\s+/g, " ");
+  const sentences = singleBlock
+    .split(/(?<=[.!?…])\s+(?=[A-ZÆØÅ0-9"“„(])/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  if (sentences.length <= 2) {
+    return [singleBlock];
+  }
+
+  const out: string[] = [];
+  let bucket: string[] = [];
+  let bucketChars = 0;
+
+  for (const s of sentences) {
+    bucket.push(s);
+    bucketChars += s.length;
+    if (bucket.length >= 3 || (bucket.length >= 2 && bucketChars >= 165)) {
+      out.push(bucket.join(" "));
+      bucket = [];
+      bucketChars = 0;
+    }
+  }
+  if (bucket.length > 0) {
+    out.push(bucket.join(" "));
+  }
+  return out;
 }

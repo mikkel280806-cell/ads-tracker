@@ -123,6 +123,50 @@ function normalizeProductsForMainSchema(products: ProductPreview[]): ProductPrev
   }));
 }
 
+function extractBestLogoUrl(
+  html: string | null,
+  origin: string,
+  bareDomain: string
+): string {
+  const highResFallback = `https://t0.gstatic.com/faviconV2?client=SOCIAL&type=FAVICON&fallback_opts=TYPE,SIZE,URL&url=https://${encodeURIComponent(
+    bareDomain
+  )}&size=256`;
+  if (!html) return highResFallback;
+
+  const iconMatch =
+    html.match(
+      /<link[^>]+rel=["'][^"']*apple-touch-icon[^"']*["'][^>]+href=["']([^"']+)["']/i
+    ) ||
+    html.match(
+      /<link[^>]+href=["']([^"']+)["'][^>]+rel=["'][^"']*apple-touch-icon[^"']*["']/i
+    ) ||
+    html.match(
+      /<link[^>]+rel=["'](?:shortcut\s+)?icon["'][^>]+href=["']([^"']+)["']/i
+    ) ||
+    html.match(
+      /<link[^>]+href=["']([^"']+)["'][^>]+rel=["'](?:shortcut\s+)?icon["']/i
+    );
+
+  const rawHref = iconMatch?.[1]?.trim();
+  if (!rawHref || rawHref.startsWith("data:")) return highResFallback;
+
+  try {
+    const resolved = new URL(rawHref.replace(/&amp;/g, "&"), origin);
+    if (resolved.searchParams.has("width")) {
+      resolved.searchParams.set("width", "512");
+    }
+    if (resolved.searchParams.has("height")) {
+      resolved.searchParams.delete("height");
+    }
+    if (resolved.searchParams.has("crop")) {
+      resolved.searchParams.delete("crop");
+    }
+    return resolved.toString().replace(/_\d+x\d+(?=\.(?:png|jpg|jpeg|webp))/i, "_512x512");
+  } catch {
+    return highResFallback;
+  }
+}
+
 export async function scoutBrand(input: ScoutBrandInput): Promise<ScoutBrandResult> {
   const query = (input.query || "").trim();
   const shouldFetchAds = input.fetchAds !== false;
@@ -233,9 +277,7 @@ export async function scoutBrand(input: ScoutBrandInput): Promise<ScoutBrandResu
     .slice(0, 2)
     .toUpperCase();
 
-  const defaultFavicon = `https://www.google.com/s2/favicons?domain=${encodeURIComponent(
-    bareDomain
-  )}&sz=128`;
+  const defaultFavicon = extractBestLogoUrl(html, origin, bareDomain);
 
   const [productsResult, elevarResult, trancoRank, trustpilotResult, similarWebTraffic] =
     await Promise.all([

@@ -11,6 +11,37 @@ export interface ScriptBreakdown {
   cta: string;
 }
 
+export type AdCreativeFormat =
+  | "UGC"
+  | "AI UGC"
+  | "AI Drama"
+  | "Cartoon"
+  | "Pixar / 3D Animation"
+  | "Claymation"
+  | "Realistic AI"
+  | "Founder Ad"
+  | "Offer Ad"
+  | "Product Demo"
+  | "Before & After"
+  | "Us vs Them"
+  | "Testimonial"
+  | "Podcast / Interview"
+  | "Skit / Comedy"
+  | "Editorial Static"
+  | "Listicle"
+  | "Unboxing";
+
+export type AdFunnelStage = "TOF" | "MOF" | "BOF";
+
+export type AdAwarenessLevel =
+  | "Unaware"
+  | "Problem Aware"
+  | "Solution Aware"
+  | "Product Aware"
+  | "Most Aware";
+
+export type AdAiGeneratedFlag = "yes" | "no" | "uncertain";
+
 export interface AdAiAnalysis {
   scores: {
     curiosity: number;     // 0-100
@@ -21,7 +52,14 @@ export interface AdAiAnalysis {
     nurturance: number;    // 0-100
   };
   content_style: string;   // e.g. "Product Demonstration", "UGC Testimonial", etc.
-  creative_target: string; // e.g. "Women curious about teeth whitening"
+  creative_format?: AdCreativeFormat | string;
+  visual_style?: string[]; // e.g. ["claymation", "stop-motion", "ai-generated"]
+  is_ai_generated?: AdAiGeneratedFlag;
+  funnel_stage?: AdFunnelStage;
+  awareness_level?: AdAwarenessLevel;
+  scene_description?: string; // 2-3 literal sentences describing visual content/actions
+  visual_tags?: string[];     // 6-12 lowercase searchable keywords
+  creative_target: string;    // e.g. "Women curious about teeth whitening"
   persona: {
     age_range: string;     // e.g. "25-50"
     gender: "Woman" | "Man" | "All";
@@ -55,6 +93,17 @@ export interface CountryReachBreakdown {
 }
 
 export interface CarouselCard {
+  media_type: "video" | "image";
+  media_url: string;
+  thumbnail_url: string;
+  headline?: string;
+  body?: string;
+  link_description?: string;
+  cta_text?: string;
+  landing_page_url?: string;
+}
+
+export interface AdVersion {
   media_type: "video" | "image";
   media_url: string;
   thumbnail_url: string;
@@ -168,6 +217,7 @@ export interface Board {
   name: string;
   description: string;
   accent_color: string;
+  parent_id?: string | null;
   created_at: string;
 }
 
@@ -191,6 +241,8 @@ export interface Ad {
   thumbnail_url: string;
   fallback_image_url?: string;
   carousel_cards?: CarouselCard[];
+  ad_versions?: AdVersion[];
+  ad_versions_checked?: boolean;
   aspect_ratio: "3:4" | "1:1" | "9:16";
   duration_seconds?: number;
   primary_text: string;
@@ -243,4 +295,45 @@ export interface ConnectorStatus {
   mcp: boolean;
   geminiAi?: boolean;
   mode: "live" | "demo";
+}
+
+export interface DmColleague {
+  id: string;
+  email: string;
+  full_name: string;
+  avatar_url: string | null;
+  is_self?: boolean;
+}
+
+export interface DmSharedSnapshot {
+  type: "ad" | "brand";
+  id: string;
+  title: string;
+  subtitle?: string;
+  brand_id?: string;
+  brand_name?: string;
+  thumbnail_url?: string | null;
+  logo_url?: string | null;
+  media_type?: MediaType;
+  category?: string;
+  market?: MarketCode;
+  active_ads_count?: number;
+}
+
+export interface DmMessage {
+  id: string;
+  sender_id: string;
+  recipient_id: string;
+  body: string;
+  shared_ad_id: string | null;
+  shared_brand_id: string | null;
+  shared_snapshot: DmSharedSnapshot | null;
+  read_at: string | null;
+  created_at: string;
+}
+
+export interface DmConversationSummary {
+  colleague: DmColleague;
+  last_message: DmMessage | null;
+  unread_count: number;
 }

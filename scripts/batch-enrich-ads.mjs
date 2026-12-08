@@ -1,58 +1,123 @@
 #!/usr/bin/env node
 /**
- * Flake Budget-Friendly Batch AI Enrichment & pgvector Embedding Script
+ * Flake Budget-Friendly Batch AI Enrichment & Multimodal pgvector Embedding Script (v2)
+ *
+ * Uses:
+ *   - Gemini 3.1 Flash-Lite (`gemini-3.1-flash-lite`) + `MEDIA_RESOLUTION_LOW`
+ *   - 2x2 ffmpeg storyboard frame grid for videos (~258 visual tokens instead of ~8,000+)
+ *   - Gemini Embedding 2 (`gemini-embedding-2`) unified 768-dim text+vision vectors
  *
  * Usage:
  *   # Preview count & exact USD/DKK cost estimate (no API calls):
  *   node scripts/batch-enrich-ads.mjs --limit=50 --dry-run
+ *   node scripts/batch-enrich-ads.mjs --limit=all --dry-run
  *
- *   # Direct concurrent mode (fast for small/medium batches):
+ *   # Direct concurrent mode (fast for batches):
  *   node scripts/batch-enrich-ads.mjs --mode=direct --limit=50 --only-unanalyzed --concurrency=5
- *   node scripts/batch-enrich-ads.mjs --mode=direct --brand=bloon-paris --limit=100
+ *   node scripts/batch-enrich-ads.mjs --mode=direct --limit=all --re-enrich-v1 --concurrency=8
  *
- *   # Ultra-cheap embeddings-only backfill (enables instant pgvector semantic search):
- *   node scripts/batch-enrich-ads.mjs --mode=direct --embed-only --limit=500 --concurrency=8
- *
- *   # Gemini Batch API mode (50% cost discount — ~12 DKK for all 5,872 ads!):
- *   node scripts/batch-enrich-ads.mjs --mode=batch --limit=1000 --only-unanalyzed
+ *   # Gemini Batch API mode (50% cost discount):
+ *   node scripts/batch-enrich-ads.mjs --mode=batch --limit=all --only-unanalyzed
  *   node scripts/batch-enrich-ads.mjs --mode=batch --poll=batches/<job_id>
  */
 
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import { createClient } from "@supabase/supabase-js";
 
+const execFileAsync = promisify(execFile);
+
 const GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta";
-const DEFAULT_ANALYSIS_MODEL = "gemini-3.1-flash-lite";
+const DEFAULT_ANALYSIS_MODEL = "gemini-3.5-flash-lite";
 const FALLBACK_ANALYSIS_MODELS = [
+  "gemini-3.1-flash-lite",
   "gemini-3.1-flash-lite-preview",
-  "gemini-2.5-flash-lite",
 ];
-const DEFAULT_EMBEDDING_MODEL = "gemini-embedding-001";
+const DEFAULT_EMBEDDING_MODEL = "gemini-embedding-2";
 const EMBEDDING_DIM = 768;
 const USD_TO_DKK = 6.9;
 
-// Verified Gemini 3.1 Flash-Lite + Embedding pricing (USD per 1M tokens)
+const CREATIVE_FORMATS = [
+  "UGC",
+  "AI UGC",
+  "AI Drama",
+  "Cartoon",
+  "Pixar / 3D Animation",
+  "Claymation",
+  "Realistic AI",
+  "Founder Ad",
+  "Offer Ad",
+  "Product Demo",
+  "Before & After",
+  "Us vs Them",
+  "Testimonial",
+  "Podcast / Interview",
+  "Skit / Comedy",
+  "Editorial Static",
+  "Listicle",
+  "Unboxing",
+];
+
+const FUNNEL_STAGES = ["TOF", "MOF", "BOF"];
+
+const AWARENESS_LEVELS = [
+  "Unaware",
+  "Problem Aware",
+  "Solution Aware",
+  "Product Aware",
+  "Most Aware",
+];
+
+// Verified Gemini 3.5 Flash-Lite + Gemini Embedding 2 pricing (USD per 1M tokens)
 const PRICING = {
-  directInputPer1M: 0.25,
-  directOutputPer1M: 1.5,
-  batchInputPer1M: 0.125, // 50% off
-  batchOutputPer1M: 0.75, // 50% off
-  embedPer1M: 0.15,
-  avgAnalysisInputTokens: 650, // thumbnail (MEDIA_RESOLUTION_LOW ~280 tok) + prompt/copy/transcript
-  avgAnalysisOutputTokens: 280,
-  avgEmbedTokens: 350,
+  directInputPer1M: 0.3,
+  directOutputPer1M: 2.5,
+  batchInputPer1M: 0.15, // 50% off
+  batchOutputPer1M: 1.25, // 50% off
+  embedTextPer1M: 0.2,
+  embedImagePerImageUsd: 0.00012,
+  avgAnalysisInputTokens: 700, // 2x2 storyboard/thumbnail (MEDIA_RESOLUTION_LOW ~258 tok) + prompt/copy/transcript
+  avgAnalysisOutputTokens: 380,
+  avgEmbedTextTokens: 400,
 };
 
-const SYSTEM_INSTRUCTION = `You are a senior DTC Meta Ads creative strategist (Foreplay-style). Analyze the ad creative and return ONLY valid JSON matching the schema.
+const SYSTEM_INSTRUCTION = `You are a senior DTC Meta Ads creative strategist (Foreplay-style). Visually inspect the creative (video storyboard frames or image) and ad copy, and return ONLY valid JSON matching the schema.
 Rules:
 - scores (0-100 integer each): rate psychological triggers present in the creative: curiosity, empowerment, achievement, fear, urgency, nurturance.
-- content_style: concise 2-4 word creative format (e.g. "Product Demonstration", "UGC Testimonial", "Before & After", "Founder Story", "Editorial Static", "Us vs Them", "Problem-Solution Demo").
+- creative_format: pick the single BEST matching format from the enum:
+  * "UGC": genuine handheld creator speaking/demoing to camera
+  * "AI UGC": synthetic/AI avatar or AI voiceover mimicking UGC
+  * "AI Drama": AI-generated dramatic / emotional / shocking storytelling scene or relationship drama
+  * "Cartoon": 2D illustrated/animated cartoon style
+  * "Pixar / 3D Animation": Pixar-style / stylized 3D CGI character or object animation
+  * "Claymation": clay / stop-motion sculptural character or object style
+  * "Realistic AI": photorealistic AI-generated fantasy/impossible/cinematic video or image (not normal UGC)
+  * "Founder Ad": brand founder or CEO speaking directly about why they built it
+  * "Offer Ad": promotional sale/discount/bundle/free-gift static or motion ad
+  * "Product Demo": studio or clean product showcase / mechanism demo
+  * "Before & After": visual transformation comparison
+  * "Us vs Them": split-screen or comparison table against alternatives
+  * "Testimonial": customer review / social proof quote or mashup
+  * "Podcast / Interview": podcast clip or street interview style
+  * "Skit / Comedy": scripted comedy / multi-character skit
+  * "Editorial Static": magazine/aesthetic poster or infographic static image
+  * "Listicle": numbered reasons / checklist format
+  * "Unboxing": package opening / first-impression reveal
+- visual_style: 2-5 concise lowercase style tags describing visual execution (e.g. "claymation", "stop-motion", "pixar-3d", "2d-cartoon", "ai-drama", "ai-ugc", "realistic-ai", "handheld-selfie", "founder-talking", "green-screen", "split-screen", "offer-banner", "studio-macro", "b-roll-montage", "text-heavy").
+- is_ai_generated: "yes" if visuals/characters/voice appear AI-generated (AI avatars, Sora/Veo/Runway scenes, AI cartoon/claymation/Pixar), "no" if real filming/design, "uncertain" if ambiguous.
+- funnel_stage: "TOF" (cold audience discovery, entertainment, broad problem/curiosity), "MOF" (education, product mechanism, comparisons, social proof), or "BOF" (direct discount, urgency, bundle offer, retargeting).
+- awareness_level (Eugene Schwartz): "Unaware", "Problem Aware", "Solution Aware", "Product Aware", or "Most Aware".
+- scene_description: 2-3 literal, concrete sentences describing what actually happens visually in the video/image (characters, setting, objects, art style, actions, on-screen text) so a user searching what happens inside the video finds it immediately.
+- visual_tags: 6-12 lowercase searchable keywords covering objects, visual style, art style synonyms (e.g. if claymation include "claymation", "clay", "stop motion"; if Pixar include "pixar", "3d animation", "cgi"; if drama include "drama", "storytelling"), actions, setting, and product type.
+- content_style: concise 2-4 word creative summary (e.g. "AI Claymation Story", "Founder Story", "UGC Problem-Solution").
 - creative_target: 1 crisp sentence describing the target customer and core desire or pain point.
 - persona: target demographic age_range (e.g. "25-50"), gender ("Woman", "Man", or "All"), and 1-sentence summary.
 - hook_type: concise opening hook pattern (e.g. "Curiosity gap", "Pain-point callout", "Before/after", "Social proof", "Offer anchor", "Pattern interrupt").
 - visual_hook: 1 sentence describing the opening visual scroll-stopper.
-- semantic_summary: 2-sentence search-optimized summary covering product, angle, format, hook, and audience (include English terms plus key native terms if non-English).
+- semantic_summary: 2-sentence search-optimized summary covering visual style, scene action, product, angle, funnel, and audience (include English terms plus key native terms if non-English).
 - key_takeaways: exactly 3 short, actionable performance marketing takeaways.`;
 
 const RESPONSE_SCHEMA = {
@@ -77,6 +142,31 @@ const RESPONSE_SCHEMA = {
         "nurturance",
       ],
     },
+    creative_format: {
+      type: "STRING",
+      enum: CREATIVE_FORMATS,
+    },
+    visual_style: {
+      type: "ARRAY",
+      items: { type: "STRING" },
+    },
+    is_ai_generated: {
+      type: "STRING",
+      enum: ["yes", "no", "uncertain"],
+    },
+    funnel_stage: {
+      type: "STRING",
+      enum: FUNNEL_STAGES,
+    },
+    awareness_level: {
+      type: "STRING",
+      enum: AWARENESS_LEVELS,
+    },
+    scene_description: { type: "STRING" },
+    visual_tags: {
+      type: "ARRAY",
+      items: { type: "STRING" },
+    },
     content_style: { type: "STRING" },
     creative_target: { type: "STRING" },
     persona: {
@@ -98,6 +188,13 @@ const RESPONSE_SCHEMA = {
   },
   required: [
     "scores",
+    "creative_format",
+    "visual_style",
+    "is_ai_generated",
+    "funnel_stage",
+    "awareness_level",
+    "scene_description",
+    "visual_tags",
     "content_style",
     "creative_target",
     "persona",
@@ -136,6 +233,7 @@ function parseArgs(argv) {
     limit: 50,
     brand: null,
     onlyUnanalyzed: false,
+    reEnrichV1: false,
     force: false,
     embedOnly: false,
     concurrency: 5,
@@ -148,6 +246,7 @@ function parseArgs(argv) {
   for (const arg of argv) {
     if (arg === "--help" || arg === "-h") opts.help = true;
     else if (arg === "--only-unanalyzed") opts.onlyUnanalyzed = true;
+    else if (arg === "--re-enrich-v1") opts.reEnrichV1 = true;
     else if (arg === "--force") opts.force = true;
     else if (arg === "--embed-only") opts.embedOnly = true;
     else if (arg === "--dry-run") opts.dryRun = true;
@@ -162,8 +261,7 @@ function parseArgs(argv) {
     else if (arg.startsWith("--out=")) opts.out = arg.slice("--out=".length).trim();
   }
 
-  // Default to only-unanalyzed unless --force is explicitly passed
-  if (!opts.force) {
+  if (!opts.force && !opts.reEnrichV1) {
     opts.onlyUnanalyzed = true;
   }
 
@@ -171,7 +269,10 @@ function parseArgs(argv) {
 }
 
 function printCostEstimate(count, opts) {
-  const embedUsd = (count * PRICING.avgEmbedTokens * PRICING.embedPer1M) / 1_000_000;
+  const embedTextUsd =
+    (count * PRICING.avgEmbedTextTokens * PRICING.embedTextPer1M) / 1_000_000;
+  const embedImageUsd = count * PRICING.embedImagePerImageUsd;
+  const embedUsd = embedTextUsd + embedImageUsd;
   let analysisUsd = 0;
 
   if (!opts.embedOnly) {
@@ -185,17 +286,21 @@ function printCostEstimate(count, opts) {
   const totalUsd = analysisUsd + embedUsd;
   const totalDkk = totalUsd * USD_TO_DKK;
 
-  console.log("\n=== Estimated Cost ===");
-  console.log(`Ads queued:     ${count}`);
-  console.log(`Mode:           ${opts.mode}${opts.embedOnly ? " (embed-only)" : ""}`);
+  console.log("\n=== Estimated Cost (v2 Multimodal + 2x2 Storyboard) ===");
+  console.log(`Ads queued:          ${count}`);
+  console.log(
+    `Mode:                ${opts.mode}${opts.embedOnly ? " (embed-only)" : ""}${opts.reEnrichV1 ? " (re-enrich-v1)" : ""}`
+  );
   if (!opts.embedOnly) {
     console.log(
-      `AI Analysis:    $${analysisUsd.toFixed(4)} USD (${(analysisUsd * USD_TO_DKK).toFixed(2)} DKK)${opts.mode === "batch" ? " [50% Batch discount]" : ""}`
+      `AI Analysis:         $${analysisUsd.toFixed(4)} USD (${(analysisUsd * USD_TO_DKK).toFixed(2)} DKK)${opts.mode === "batch" ? " [50% Batch discount]" : ""}`
     );
   }
-  console.log(`Embeddings:     $${embedUsd.toFixed(4)} USD (${(embedUsd * USD_TO_DKK).toFixed(2)} DKK)`);
-  console.log(`Total Est.:     $${totalUsd.toFixed(4)} USD (~${totalDkk.toFixed(2)} DKK)`);
-  console.log("======================\n");
+  console.log(
+    `Multimodal Embeds:   $${embedUsd.toFixed(4)} USD (${(embedUsd * USD_TO_DKK).toFixed(2)} DKK) [gemini-embedding-2]`
+  );
+  console.log(`Total Est.:          $${totalUsd.toFixed(4)} USD (~${totalDkk.toFixed(2)} DKK)`);
+  console.log("====================================================\n");
 }
 
 function clampScore(v, fallback = 50) {
@@ -217,12 +322,101 @@ function normalizeGender(v) {
   return "All";
 }
 
+function normalizeCreativeFormat(value, fallbackStyle = "") {
+  const raw = String(value || "").trim();
+  if (raw) {
+    const exact = CREATIVE_FORMATS.find((f) => f.toLowerCase() === raw.toLowerCase());
+    if (exact) return exact;
+  }
+  const combined = `${raw} ${fallbackStyle}`.toLowerCase();
+  if (combined.includes("clay")) return "Claymation";
+  if (combined.includes("pixar") || combined.includes("3d")) return "Pixar / 3D Animation";
+  if (combined.includes("cartoon") || combined.includes("2d")) return "Cartoon";
+  if (combined.includes("ai drama") || combined.includes("drama")) return "AI Drama";
+  if (combined.includes("ai ugc")) return "AI UGC";
+  if (combined.includes("realistic ai")) return "Realistic AI";
+  if (combined.includes("founder")) return "Founder Ad";
+  if (combined.includes("offer") || combined.includes("discount") || combined.includes("sale")) {
+    return "Offer Ad";
+  }
+  if (combined.includes("before")) return "Before & After";
+  if (combined.includes("vs")) return "Us vs Them";
+  if (combined.includes("ugc")) return "UGC";
+  if (combined.includes("testimonial")) return "Testimonial";
+  if (combined.includes("podcast") || combined.includes("interview")) return "Podcast / Interview";
+  if (combined.includes("skit") || combined.includes("comedy")) return "Skit / Comedy";
+  if (combined.includes("unbox")) return "Unboxing";
+  if (combined.includes("listicle")) return "Listicle";
+  if (combined.includes("static") || combined.includes("editorial")) return "Editorial Static";
+  return raw || "Product Demo";
+}
+
+function normalizeFunnelStage(value) {
+  const raw = String(value || "").trim().toUpperCase();
+  if (raw === "BOF" || raw.includes("BOTTOM")) return "BOF";
+  if (raw === "MOF" || raw.includes("MIDDLE") || raw.includes("MID")) return "MOF";
+  return "TOF";
+}
+
+function normalizeAwarenessLevel(value) {
+  const raw = String(value || "").trim().toLowerCase();
+  const exact = AWARENESS_LEVELS.find((lvl) => lvl.toLowerCase() === raw);
+  if (exact) return exact;
+  if (raw.includes("unaware")) return "Unaware";
+  if (raw.includes("problem")) return "Problem Aware";
+  if (raw.includes("solution")) return "Solution Aware";
+  if (raw.includes("product")) return "Product Aware";
+  if (raw.includes("most")) return "Most Aware";
+  return "Problem Aware";
+}
+
+function normalizeAiFlag(value) {
+  const raw = String(value || "").trim().toLowerCase();
+  if (raw === "yes" || raw === "true") return "yes";
+  if (raw === "no" || raw === "false") return "no";
+  return "uncertain";
+}
+
+function normalizeKeywordArray(value, maxItems = 12) {
+  if (!Array.isArray(value)) return [];
+  const seen = new Set();
+  const out = [];
+  for (const item of value) {
+    const cleaned = cleanText(item, "", 48).toLowerCase();
+    if (!cleaned || seen.has(cleaned)) continue;
+    seen.add(cleaned);
+    out.push(cleaned);
+    if (out.length >= maxItems) break;
+  }
+  return out;
+}
+
 function normalizeAiAnalysis(raw, model, analyzedAt = new Date().toISOString()) {
   const scores = raw?.scores && typeof raw.scores === "object" ? raw.scores : {};
   const persona = raw?.persona && typeof raw.persona === "object" ? raw.persona : {};
   const takeaways = Array.isArray(raw?.key_takeaways)
     ? raw.key_takeaways.map((t) => cleanText(t, "", 200)).filter(Boolean).slice(0, 3)
     : [];
+
+  const contentStyle = cleanText(raw?.content_style, "Direct Response", 80);
+  const creativeFormat = normalizeCreativeFormat(raw?.creative_format, contentStyle);
+  const visualStyle = normalizeKeywordArray(raw?.visual_style, 6);
+  const visualTags = normalizeKeywordArray(raw?.visual_tags, 14);
+  const visualHook = cleanText(
+    raw?.visual_hook,
+    "Product-focused opening frame clarifying the core offer.",
+    260
+  );
+  const semanticSummary = cleanText(
+    raw?.semantic_summary,
+    "Performance ad creative focused on product benefits and direct conversion.",
+    500
+  );
+  const sceneDescription = cleanText(
+    raw?.scene_description,
+    `${visualHook} ${semanticSummary}`,
+    600
+  );
 
   return {
     scores: {
@@ -233,7 +427,14 @@ function normalizeAiAnalysis(raw, model, analyzedAt = new Date().toISOString()) 
       urgency: clampScore(scores.urgency),
       nurturance: clampScore(scores.nurturance),
     },
-    content_style: cleanText(raw?.content_style, "Direct Response", 80),
+    content_style: contentStyle,
+    creative_format: creativeFormat,
+    visual_style: visualStyle,
+    is_ai_generated: normalizeAiFlag(raw?.is_ai_generated),
+    funnel_stage: normalizeFunnelStage(raw?.funnel_stage),
+    awareness_level: normalizeAwarenessLevel(raw?.awareness_level),
+    scene_description: sceneDescription,
+    visual_tags: visualTags,
     creative_target: cleanText(raw?.creative_target, "General DTC shoppers", 260),
     persona: {
       age_range: cleanText(persona.age_range, "25-45", 32),
@@ -241,16 +442,8 @@ function normalizeAiAnalysis(raw, model, analyzedAt = new Date().toISOString()) 
       summary: cleanText(persona.summary, "Value-driven online shoppers.", 260),
     },
     hook_type: cleanText(raw?.hook_type, "Direct benefit", 80),
-    visual_hook: cleanText(
-      raw?.visual_hook,
-      "Product-focused opening frame clarifying the core offer.",
-      260
-    ),
-    semantic_summary: cleanText(
-      raw?.semantic_summary,
-      "Performance ad creative focused on product benefits and direct conversion.",
-      500
-    ),
+    visual_hook: visualHook,
+    semantic_summary: semanticSummary,
     key_takeaways:
       takeaways.length > 0
         ? takeaways
@@ -285,26 +478,30 @@ function buildEmbeddingText(ad, analysis) {
   const a = analysis || ad.ai_analysis || null;
   const hook = (ad.ai_hook_verbal || ad.extracted_hook || "").trim();
   const lines = [];
-  if (ad.brand_name) lines.push(`Brand: ${ad.brand_name}`);
-  if (ad.market || ad.media_type) lines.push(`Format: ${ad.media_type || "ad"} (${ad.market || "GLOBAL"})`);
-  if (ad.headline?.trim()) lines.push(`Headline: ${ad.headline.trim().slice(0, 200)}`);
-  if (hook) lines.push(`Hook: ${hook.slice(0, 260)}`);
-  if (ad.primary_text?.trim()) lines.push(`Copy: ${ad.primary_text.trim().slice(0, 900)}`);
-  if (ad.ai_transcript?.trim()) lines.push(`Transcript: ${ad.ai_transcript.trim().slice(0, 900)}`);
-  if (ad.cta_text?.trim()) lines.push(`CTA: ${ad.cta_text.trim()}`);
-  if (ad.landing_page_path?.trim()) lines.push(`LP: ${ad.landing_page_path.trim().slice(0, 120)}`);
-  if (Array.isArray(ad.tags) && ad.tags.length > 0) lines.push(`Tags: ${ad.tags.slice(0, 10).join(", ")}`);
   if (a) {
+    if (a.creative_format) lines.push(`Creative Format: ${a.creative_format}`);
+    if (a.visual_style?.length) lines.push(`Visual Style: ${a.visual_style.join(", ")}`);
+    if (a.is_ai_generated) lines.push(`AI Generated: ${a.is_ai_generated}`);
+    if (a.funnel_stage) lines.push(`Funnel Stage: ${a.funnel_stage}`);
+    if (a.awareness_level) lines.push(`Awareness: ${a.awareness_level}`);
+    if (a.scene_description) lines.push(`Scene: ${a.scene_description}`);
+    if (a.visual_tags?.length) lines.push(`Visual Tags: ${a.visual_tags.join(", ")}`);
+    lines.push(`Visual Hook: ${a.visual_hook}`);
+    lines.push(`Summary: ${a.semantic_summary}`);
     lines.push(`Style: ${a.content_style}`);
     lines.push(`Target: ${a.creative_target}`);
     lines.push(`Hook Type: ${a.hook_type}`);
-    lines.push(`Visual Hook: ${a.visual_hook}`);
     lines.push(`Persona: ${a.persona.gender} ${a.persona.age_range} — ${a.persona.summary}`);
-    lines.push(`Summary: ${a.semantic_summary}`);
-    if (Array.isArray(a.key_takeaways) && a.key_takeaways.length > 0) {
-      lines.push(`Takeaways: ${a.key_takeaways.join(" | ")}`);
-    }
   }
+  if (ad.brand_name) lines.push(`Brand: ${ad.brand_name}`);
+  if (ad.market || ad.media_type) lines.push(`Media: ${ad.media_type || "ad"} (${ad.market || "GLOBAL"})`);
+  if (ad.headline?.trim()) lines.push(`Headline: ${ad.headline.trim().slice(0, 200)}`);
+  if (hook) lines.push(`Hook: ${hook.slice(0, 260)}`);
+  if (ad.primary_text?.trim()) lines.push(`Copy: ${ad.primary_text.trim().slice(0, 750)}`);
+  if (ad.ai_transcript?.trim()) lines.push(`Transcript: ${ad.ai_transcript.trim().slice(0, 750)}`);
+  if (ad.cta_text?.trim()) lines.push(`CTA: ${ad.cta_text.trim()}`);
+  if (ad.landing_page_path?.trim()) lines.push(`LP: ${ad.landing_page_path.trim().slice(0, 120)}`);
+  if (Array.isArray(ad.tags) && ad.tags.length > 0) lines.push(`Tags: ${ad.tags.slice(0, 10).join(", ")}`);
   return lines.join("\n").slice(0, 3200);
 }
 
@@ -315,6 +512,76 @@ function isLikelyPermanentUrl(url) {
     return !h.includes("fbcdn.net") && !h.includes("fbsbx.com") && !h.includes("cdninstagram.com");
   } catch {
     return false;
+  }
+}
+
+function resolveFfmpegBin() {
+  if (fs.existsSync("/opt/homebrew/bin/ffmpeg")) return "/opt/homebrew/bin/ffmpeg";
+  if (fs.existsSync("/usr/local/bin/ffmpeg")) return "/usr/local/bin/ffmpeg";
+  return "ffmpeg";
+}
+
+const FFMPEG_BIN = resolveFfmpegBin();
+let ffmpegAvailable = null;
+
+async function hasFfmpeg() {
+  if (ffmpegAvailable !== null) return ffmpegAvailable;
+  try {
+    await execFileAsync(FFMPEG_BIN, ["-version"], { timeout: 3000 });
+    ffmpegAvailable = true;
+  } catch {
+    ffmpegAvailable = false;
+  }
+  return ffmpegAvailable;
+}
+
+/**
+ * Extracts a single compact 2x2 storyboard JPEG (~30-50KB, ~258 visual tokens) from
+ * up to the first 16s of a video so Gemini Flash-Lite sees visual progression across
+ * 4 timestamps at 10x lower token cost than raw video ingestion.
+ */
+async function extractVideoStoryboard(ad) {
+  if (ad.media_type !== "video" || !isLikelyPermanentUrl(ad.media_url)) return null;
+  if (!(await hasFfmpeg())) return null;
+
+  const tmpImg = path.join(
+    os.tmpdir(),
+    `flake-sb-${ad.id.replace(/[^a-z0-9_-]/gi, "")}-${Date.now()}.jpg`
+  );
+  try {
+    await execFileAsync(
+      FFMPEG_BIN,
+      [
+        "-y",
+        "-loglevel",
+        "error",
+        "-t",
+        "16",
+        "-i",
+        ad.media_url,
+        "-vf",
+        "fps=0.25,scale=256:-2,tile=2x2",
+        "-frames:v",
+        "1",
+        "-q:v",
+        "6",
+        tmpImg,
+      ],
+      { timeout: 14_000 }
+    );
+    if (!fs.existsSync(tmpImg)) return null;
+    const buf = fs.readFileSync(tmpImg);
+    if (buf.byteLength < 500 || buf.byteLength > 2 * 1024 * 1024) return null;
+    return {
+      inlineData: {
+        mimeType: "image/jpeg",
+        data: buf.toString("base64"),
+      },
+    };
+  } catch {
+    return null;
+  } finally {
+    fs.rmSync(tmpImg, { force: true });
   }
 }
 
@@ -355,6 +622,14 @@ async function fetchImagePart(ad) {
   return null;
 }
 
+async function resolveVisualPartForAd(ad) {
+  if (ad.media_type === "video") {
+    const storyboard = await extractVideoStoryboard(ad);
+    if (storyboard) return storyboard;
+  }
+  return fetchImagePart(ad);
+}
+
 function formatPgVector(values) {
   let sumSq = 0;
   for (const v of values) sumSq += v * v;
@@ -362,7 +637,7 @@ function formatPgVector(values) {
   return `[${values.map((v) => Number((v / norm).toFixed(6))).join(",")}]`;
 }
 
-async function embedText(text, apiKey, embeddingModel) {
+async function embedTextOnly(text, apiKey, embeddingModel) {
   const res = await fetch(
     `${GEMINI_API_BASE}/models/${encodeURIComponent(embeddingModel)}:embedContent`,
     {
@@ -392,32 +667,86 @@ async function embedText(text, apiKey, embeddingModel) {
   return formatPgVector(vals);
 }
 
-async function buildGeminiRequestBody(ad, includeImage = true) {
-  const parts = [];
-  if (includeImage) {
-    const img = await fetchImagePart(ad);
-    if (img) parts.push(img);
+async function embedAdMultimodal(text, visualPart, apiKey, embeddingModel) {
+  if (!visualPart) {
+    return embedTextOnly(text, apiKey, embeddingModel);
   }
+
+  try {
+    const res = await fetch(
+      `${GEMINI_API_BASE}/models/${encodeURIComponent(embeddingModel)}:embedContent`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-goog-api-key": apiKey,
+        },
+        body: JSON.stringify({
+          model: `models/${embeddingModel}`,
+          content: {
+            parts: [
+              { text: text.slice(0, 6000) },
+              {
+                inline_data: {
+                  mime_type: visualPart.inlineData.mimeType,
+                  data: visualPart.inlineData.data,
+                },
+              },
+            ],
+          },
+          outputDimensionality: EMBEDDING_DIM,
+        }),
+        signal: AbortSignal.timeout(18_000),
+      }
+    );
+    if (res.ok) {
+      const data = await res.json();
+      const vals = data?.embedding?.values;
+      if (Array.isArray(vals) && vals.length === EMBEDDING_DIM) {
+        return formatPgVector(vals);
+      }
+    }
+  } catch {
+    // Fallback cleanly to text-only embedding below
+  }
+
+  return embedTextOnly(text, apiKey, embeddingModel);
+}
+
+async function buildGeminiRequestBody(ad, preloadedVisualPart = undefined) {
+  const parts = [];
+  const visualPart =
+    preloadedVisualPart !== undefined
+      ? preloadedVisualPart
+      : await resolveVisualPartForAd(ad);
+  if (visualPart) parts.push(visualPart);
   parts.push({ text: buildAnalysisPrompt(ad) });
 
   return {
-    systemInstruction: {
-      parts: [{ text: SYSTEM_INSTRUCTION }],
+    requestBody: {
+      systemInstruction: {
+        parts: [{ text: SYSTEM_INSTRUCTION }],
+      },
+      contents: [{ role: "user", parts }],
+      generationConfig: {
+        responseMimeType: "application/json",
+        responseSchema: RESPONSE_SCHEMA,
+        mediaResolution: "MEDIA_RESOLUTION_LOW",
+        thinkingConfig: { thinkingLevel: "minimal" },
+        temperature: 0.2,
+        maxOutputTokens: 768,
+      },
     },
-    contents: [{ role: "user", parts }],
-    generationConfig: {
-      responseMimeType: "application/json",
-      responseSchema: RESPONSE_SCHEMA,
-      mediaResolution: "MEDIA_RESOLUTION_LOW",
-      temperature: 0.2,
-      maxOutputTokens: 512,
-    },
+    visualPart,
   };
 }
 
 async function analyzeDirect(ad, apiKey, primaryModel) {
-  const body = await buildGeminiRequestBody(ad, true);
-  const models = Array.from(new Set([primaryModel, DEFAULT_ANALYSIS_MODEL, ...FALLBACK_ANALYSIS_MODELS]));
+  const { requestBody, visualPart } = await buildGeminiRequestBody(ad);
+  const models = Array.from(
+    new Set([primaryModel, DEFAULT_ANALYSIS_MODEL, ...FALLBACK_ANALYSIS_MODELS])
+  );
+  let lastErr = "No candidate Gemini analysis model succeeded.";
 
   for (const model of models) {
     const res = await fetch(
@@ -428,11 +757,20 @@ async function analyzeDirect(ad, apiKey, primaryModel) {
           "Content-Type": "application/json",
           "x-goog-api-key": apiKey,
         },
-        body: JSON.stringify(body),
-        signal: AbortSignal.timeout(35_000),
+        body: JSON.stringify(requestBody),
+        signal: AbortSignal.timeout(40_000),
       }
     );
-    if (res.status === 404) continue;
+    if (
+      res.status === 404 ||
+      res.status === 429 ||
+      res.status === 503 ||
+      res.status === 500
+    ) {
+      const t = await res.text().catch(() => "");
+      lastErr = `Generate API ${res.status} (${model}): ${t.slice(0, 200)}`;
+      continue;
+    }
     if (!res.ok) {
       const t = await res.text().catch(() => "");
       throw new Error(`Generate API ${res.status} (${model}): ${t.slice(0, 200)}`);
@@ -444,9 +782,9 @@ async function analyzeDirect(ad, apiKey, primaryModel) {
         .join("")
         .trim() || "";
     const parsed = JSON.parse(rawText);
-    return { analysis: normalizeAiAnalysis(parsed, model), model };
+    return { analysis: normalizeAiAnalysis(parsed, model), model, visualPart };
   }
-  throw new Error("No candidate Gemini analysis model was found (404).");
+  throw new Error(lastErr);
 }
 
 async function fetchCandidateAds(supabase, opts) {
@@ -458,7 +796,7 @@ async function fetchCandidateAds(supabase, opts) {
     const take = Math.min(pageSize, opts.limit - rows.length);
     let query = supabase
       .from("adtrack_ads")
-      .select("id, brand_id, brand_name, ai_analysis, ai_analyzed_at, payload")
+      .select("id, brand_id, brand_name, ai_analysis, ai_analyzed_at, creative_format, payload")
       .eq("is_custom_media", false)
       .order("started_running_at", { ascending: false })
       .range(offset, offset + take - 1);
@@ -468,6 +806,8 @@ async function fetchCandidateAds(supabase, opts) {
     }
     if (opts.embedOnly && opts.onlyUnanalyzed) {
       query = query.is("embedding", null);
+    } else if (opts.reEnrichV1) {
+      query = query.or("ai_analyzed_at.is.null,creative_format.is.null");
     } else if (opts.onlyUnanalyzed) {
       query = query.is("ai_analyzed_at", null);
     }
@@ -484,6 +824,28 @@ async function fetchCandidateAds(supabase, opts) {
   return rows;
 }
 
+function buildAdUpdatePayload(ad, analysis, usedModel, pgVec) {
+  const update = {
+    embedding: pgVec,
+  };
+  if (analysis) {
+    update.ai_analysis = analysis;
+    update.ai_analyzed_at = analysis.analyzed_at;
+    update.creative_format = analysis.creative_format || null;
+    update.funnel_stage = analysis.funnel_stage || null;
+    update.awareness_level = analysis.awareness_level || null;
+    update.is_ai_generated = analysis.is_ai_generated || null;
+    update.visual_tags = Array.isArray(analysis.visual_tags) ? analysis.visual_tags : [];
+    update.payload = {
+      ...ad,
+      ai_analysis: analysis,
+      ai_analyzed_at: analysis.analyzed_at,
+      ai_provider: usedModel || analysis.model,
+    };
+  }
+  return update;
+}
+
 async function runDirectMode(supabase, rows, opts, apiKey, analysisModel, embeddingModel) {
   let completed = 0;
   let failed = 0;
@@ -497,29 +859,26 @@ async function runDirectMode(supabase, rows, opts, apiKey, analysisModel, embedd
       try {
         let analysis = row.ai_analysis || ad.ai_analysis || null;
         let usedModel = analysis?.model || analysisModel;
+        let visualPart = null;
 
         if (!opts.embedOnly) {
           const res = await analyzeDirect(ad, apiKey, analysisModel);
           analysis = res.analysis;
           usedModel = res.model;
+          visualPart = res.visualPart;
+        } else {
+          visualPart = await fetchImagePart(ad);
         }
 
         const embedStr = buildEmbeddingText(ad, analysis);
-        const pgVec = await embedText(embedStr, apiKey, embeddingModel);
+        const pgVec = await embedAdMultimodal(embedStr, visualPart, apiKey, embeddingModel);
 
-        const update = {
-          embedding: pgVec,
-        };
-        if (!opts.embedOnly && analysis) {
-          update.ai_analysis = analysis;
-          update.ai_analyzed_at = analysis.analyzed_at;
-          update.payload = {
-            ...ad,
-            ai_analysis: analysis,
-            ai_analyzed_at: analysis.analyzed_at,
-            ai_provider: usedModel,
-          };
-        }
+        const update = buildAdUpdatePayload(
+          ad,
+          opts.embedOnly ? null : analysis,
+          usedModel,
+          pgVec
+        );
 
         const { error: upErr } = await supabase
           .from("adtrack_ads")
@@ -529,7 +888,9 @@ async function runDirectMode(supabase, rows, opts, apiKey, analysisModel, embedd
 
         completed += 1;
         if (completed % 10 === 0 || completed === rows.length) {
-          console.log(`[${completed + failed}/${rows.length}] ok=${completed} failed=${failed} (last: ${row.brand_name} / ${row.id})`);
+          console.log(
+            `[${completed + failed}/${rows.length}] ok=${completed} failed=${failed} (last: ${row.brand_name} / ${analysis?.creative_format || "-"} / ${analysis?.funnel_stage || "-"})`
+          );
         }
       } catch (err) {
         failed += 1;
@@ -559,10 +920,10 @@ async function submitBatchJob(rows, opts, apiKey, analysisModel) {
   let built = 0;
   for (const row of rows) {
     const ad = row.payload;
-    const reqBody = await buildGeminiRequestBody(ad, true);
+    const { requestBody } = await buildGeminiRequestBody(ad);
     const line = JSON.stringify({
       key: row.id,
-      request: reqBody,
+      request: requestBody,
     });
     stream.write(`${line}\n`);
     built += 1;
@@ -581,7 +942,6 @@ async function submitBatchJob(rows, opts, apiKey, analysisModel) {
     return;
   }
 
-  // Upload JSONL via Gemini Files API (resumable/simple upload)
   const fileBuf = fs.readFileSync(jsonlPath);
   const uploadUrl = `https://generativelanguage.googleapis.com/upload/v1beta/files?uploadType=media`;
   const upRes = await fetch(uploadUrl, {
@@ -606,7 +966,6 @@ async function submitBatchJob(rows, opts, apiKey, analysisModel) {
   }
   console.log(`Uploaded JSONL file: ${fileName}`);
 
-  // Create Batch Job (50% cost discount)
   const batchRes = await fetch(
     `${GEMINI_API_BASE}/models/${encodeURIComponent(analysisModel)}:batchGenerateContent`,
     {
@@ -617,7 +976,7 @@ async function submitBatchJob(rows, opts, apiKey, analysisModel) {
       },
       body: JSON.stringify({
         batch: {
-          display_name: `flake-ad-enrichment-${Date.now()}`,
+          display_name: `flake-ad-enrichment-v2-${Date.now()}`,
           input_config: {
             file_name: fileName,
           },
@@ -635,7 +994,9 @@ async function submitBatchJob(rows, opts, apiKey, analysisModel) {
   const jobName = job?.name;
   console.log(`\nBatch job submitted successfully!`);
   console.log(`Job Name: ${jobName}`);
-  console.log(`Poll & ingest when complete:\n  node scripts/batch-enrich-ads.mjs --mode=batch --poll=${jobName}\n`);
+  console.log(
+    `Poll & ingest when complete:\n  node scripts/batch-enrich-ads.mjs --mode=batch --poll=${jobName}\n`
+  );
 }
 
 async function pollAndIngestBatchJob(supabase, jobName, apiKey, analysisModel, embeddingModel) {
@@ -683,7 +1044,7 @@ async function pollAndIngestBatchJob(supabase, jobName, apiKey, analysisModel, e
 
   const text = await dlRes.text();
   const lines = text.split("\n").map((l) => l.trim()).filter(Boolean);
-  console.log(`Ingesting ${lines.length} batch results into Supabase...`);
+  console.log(`Ingesting ${lines.length} batch results with multimodal embeddings into Supabase...`);
 
   let ingested = 0;
   let failed = 0;
@@ -717,21 +1078,18 @@ async function pollAndIngestBatchJob(supabase, jobName, apiKey, analysisModel, e
       }
 
       const ad = existing.payload;
-      const pgVec = await embedText(buildEmbeddingText(ad, analysis), apiKey, embeddingModel);
+      const thumbPart = await fetchImagePart(ad);
+      const pgVec = await embedAdMultimodal(
+        buildEmbeddingText(ad, analysis),
+        thumbPart,
+        apiKey,
+        embeddingModel
+      );
 
+      const update = buildAdUpdatePayload(ad, analysis, analysisModel, pgVec);
       const { error: upErr } = await supabase
         .from("adtrack_ads")
-        .update({
-          ai_analysis: analysis,
-          ai_analyzed_at: analysis.analyzed_at,
-          embedding: pgVec,
-          payload: {
-            ...ad,
-            ai_analysis: analysis,
-            ai_analyzed_at: analysis.analyzed_at,
-            ai_provider: analysisModel,
-          },
-        })
+        .update(update)
         .eq("id", adId);
 
       if (upErr) throw new Error(upErr.message);
@@ -754,14 +1112,15 @@ async function main() {
 
   const opts = parseArgs(process.argv.slice(2));
   if (opts.help) {
-    console.log(`Flake Batch AI Enrichment Script
+    console.log(`Flake Batch AI Enrichment v2 Script
 Flags:
   --mode=direct|batch   Execution mode (default: direct; batch = 50% Gemini Batch API discount)
   --limit=50|all        Max ads to process (default: 50)
   --brand=<id|name>     Optional brand filter
-  --only-unanalyzed     Skip already-analyzed ads (default unless --force)
-  --force               Re-analyze already-analyzed ads
-  --embed-only          Only generate 768-dim pgvector embeddings (ultra-cheap)
+  --only-unanalyzed     Skip already-analyzed ads (default unless --force/--re-enrich-v1)
+  --re-enrich-v1        Upgrade ads missing v2 taxonomy (creative_format, funnel_stage, awareness)
+  --force               Re-analyze all matched ads
+  --embed-only          Only generate 768-dim multimodal pgvector embeddings
   --concurrency=5       Parallel workers in direct mode (default: 5, max: 20)
   --poll=<jobName>      Poll & ingest a submitted Gemini Batch API job
   --out=<file.jsonl>    Custom JSONL path for batch mode
@@ -770,7 +1129,8 @@ Flags:
   }
 
   const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || process.env.SUPABASE_URL;
-  const supabaseKey = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+  const supabaseKey =
+    process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
   if (!supabaseUrl || !supabaseKey) {
     throw new Error("Missing NEXT_PUBLIC_SUPABASE_URL or SUPABASE_SERVICE_ROLE_KEY in .env.local");
   }

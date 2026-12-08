@@ -197,6 +197,12 @@ export function dedupeAds(ads: Ad[]): Ad[] {
       ...primary,
       duplicated_count: combinedCount > 1 ? combinedCount : undefined,
       board_ids: mergedBoards,
+      ad_versions:
+        primary.ad_versions && primary.ad_versions.length >= 2
+          ? primary.ad_versions
+          : secondary.ad_versions,
+      ad_versions_checked:
+        primary.ad_versions_checked || secondary.ad_versions_checked,
       ai_transcript: primary.ai_transcript || secondary.ai_transcript,
       ai_hook_verbal: primary.ai_hook_verbal || secondary.ai_hook_verbal,
       user_notes: primary.user_notes || secondary.user_notes,
@@ -239,4 +245,12 @@ export function buildGeminiPrompt(ad: Ad): string {
   ]
     .filter(Boolean)
     .join("\n");
+}
+
+export function isVideoMediaUrl(url?: string | null): boolean {
+  if (!url) return false;
+  return (
+    /\.(mp4|webm|mov|m4v)(\?|#|$)/i.test(url) ||
+    /^https?:\/\/video[^/]*\.fbcdn\.net\//i.test(url)
+  );
 }

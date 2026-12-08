@@ -12,7 +12,7 @@ const geist = Geist({
 
 export const metadata: Metadata = {
   metadataBase: new URL(getAppUrl()),
-  title: "Flake — E-commerce Shops & Meta Ad Intelligence",
+  title: "Flake",
   description:
     "Track danske og amerikanske e-commerce shops, live Meta Ad Library annoncer, pixels, Shopify apps, produkter, landing pages, hooks og ad copy.",
   appleWebApp: {

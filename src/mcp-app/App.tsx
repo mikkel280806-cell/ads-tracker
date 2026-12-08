@@ -92,11 +92,21 @@ function PayloadView({
           ads={payload.ads}
           folders={payload.folders}
           folder={payload.folder}
+          breadcrumb={payload.breadcrumb}
+          subfolders={payload.subfolders}
           ctx={ctx}
         />
       );
     case "ad_detail":
-      return <AdDetailView ad={payload.ad} ctx={ctx} />;
+      return (
+        <AdDetailView
+          key={payload.ad.id}
+          ad={payload.ad}
+          focusSection={payload.focus_section}
+          analysisNotice={payload.analysis_notice}
+          ctx={ctx}
+        />
+      );
     case "hooks_funnels":
       return (
         <HooksFunnelsView
@@ -156,7 +166,7 @@ export function FlakeApp() {
   }, []);
 
   useEffect(() => {
-    const app = new App({ name: "Flake", version: "2.1.0" });
+    const app = new App({ name: "Flake", version: "2.2.0" });
     appRef.current = app;
 
     const applyHostCtx = (ctx: ReturnType<App["getHostContext"]>) => {
@@ -358,11 +368,11 @@ export function FlakeApp() {
 
         {!payload ? (
           loading ? (
-            <div className="flk-caption" style={{ padding: "8px 2px" }}>
+            <div className="flk-caption" style={{ padding: "10px 2px" }}>
               Henter...
             </div>
           ) : (
-            <div className="flk-caption" style={{ padding: "8px 2px" }}>
+            <div className="flk-caption" style={{ padding: "10px 2px" }}>
               Ingen data at vise.
             </div>
           )

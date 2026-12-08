@@ -7,12 +7,14 @@ import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
+  CornerDownRight,
   Film,
   Layers,
   Play,
 } from "lucide-react";
 import type { Ad, Board } from "@/lib/types";
-import { getActiveDays } from "@/lib/url-parser";
+import { flattenFoldersForPicker } from "@/lib/folder-tree";
+import { getActiveDays, isVideoMediaUrl } from "@/lib/url-parser";
 import { preloadImage, preloadVideo } from "@/lib/media-preloader";
 import { InstagramColorIcon } from "./BrandIcons";
 import { FlakePopover } from "./ui/FlakeDropdown";
@@ -43,6 +45,7 @@ export const AdCard = React.memo(function AdCard({
   const [imgFailed, setImgFailed] = useState(false);
   const [fallbackFailed, setFallbackFailed] = useState(false);
   const [imgLoaded, setImgLoaded] = useState(false);
+  const [logoFailed, setLogoFailed] = useState(false);
   const [naturalRatio, setNaturalRatio] = useState<number | null>(null);
   const [nearViewport, setNearViewport] = useState(false);
   const [slideIdx, setSlideIdx] = useState(0);
@@ -61,14 +64,24 @@ export const AdCard = React.memo(function AdCard({
   const activeSlide = carouselSlides ? carouselSlides[safeSlideIdx] : null;
 
   const activeMediaUrl = activeSlide ? activeSlide.media_url : ad.media_url;
-  const activeMediaType = activeSlide ? activeSlide.media_type : ad.media_type;
 
-  const isVideoFile =
-    activeMediaType === "video" && /\.(mp4|webm|mov)(\?|$)/i.test(activeMediaUrl);
+  const isRawVideoUrl = isVideoMediaUrl(activeMediaUrl);
+  const isVideoFile = isRawVideoUrl;
 
   const primaryThumb = activeSlide
-    ? activeSlide.thumbnail_url || (!isVideoFile ? activeSlide.media_url : "") || ad.thumbnail_url || ""
-    : ad.thumbnail_url || (!isVideoFile ? ad.media_url : "") || "";
+    ? (activeSlide.thumbnail_url && !isVideoMediaUrl(activeSlide.thumbnail_url)
+        ? activeSlide.thumbnail_url
+        : "") ||
+      (!isVideoFile ? activeSlide.media_url : "") ||
+      (ad.thumbnail_url && !isVideoMediaUrl(ad.thumbnail_url)
+        ? ad.thumbnail_url
+        : "") ||
+      ""
+    : (ad.thumbnail_url && !isVideoMediaUrl(ad.thumbnail_url)
+        ? ad.thumbnail_url
+        : "") ||
+      (!isVideoFile ? ad.media_url : "") ||
+      "";
 
   const primaryImg = fallbackFailed
     ? ""
@@ -101,7 +114,7 @@ export const AdCard = React.memo(function AdCard({
         if (entries[0]?.isIntersecting) {
           setNearViewport(true);
           if (primaryImg) preloadImage(primaryImg);
-          if (isVideoFile && ad.media_url) preloadVideo(ad.media_url);
+          if (isVideoFile && activeMediaUrl) preloadVideo(activeMediaUrl);
           observer.disconnect();
         }
       },
@@ -109,7 +122,7 @@ export const AdCard = React.memo(function AdCard({
     );
     observer.observe(el);
     return () => observer.disconnect();
-  }, [ad.media_url, isVideoFile, primaryImg]);
+  }, [activeMediaUrl, isVideoFile, primaryImg]);
 
   const isOrganic =
     ad.source_type === "instagram" ||
@@ -165,12 +178,13 @@ export const AdCard = React.memo(function AdCard({
           className="flex min-w-0 items-center gap-2 text-left"
         >
           <div className="relative shrink-0">
-            {ad.brand_logo_url ? (
+            {ad.brand_logo_url && !ad.brand_logo_url.startsWith("data:,") && !logoFailed ? (
               /* eslint-disable-next-line @next/next/no-img-element */
               <img
                 src={ad.brand_logo_url}
                 alt={ad.brand_name}
-                className="h-7 w-7 rounded-full border border-[#ECEFF5] bg-white object-contain p-0.5"
+                onError={() => setLogoFailed(true)}
+                className="h-7 w-7 rounded-full border border-[#ECEFF5] bg-white object-cover"
               />
             ) : (
               <span
@@ -371,13 +385,28 @@ export const AdCard = React.memo(function AdCard({
           )}
 
           {/* Frosted Translucent Circular Play Button */}
-          {activeMediaType === "video" && !videoFailed && (
+          {isVideoFile && !videoFailed && (
             <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
               <span className="flex h-11 w-11 items-center justify-center rounded-full border border-white/35 bg-black/35 text-white shadow-md backdrop-blur-md transition-transform duration-200 group-hover:scale-110 group-hover:bg-black/55">
                 <Play className="ml-0.5 h-4 w-4 fill-current" />
               </span>
             </div>
           )}
+
+          {/* Subtle Multi-Version Badge (for DCO ads with cached versions) */}
+          {!carouselSlides &&
+            Array.isArray(ad.ad_versions) &&
+            ad.ad_versions.length >= 2 && (
+              <div className="pointer-events-none absolute right-2 top-2">
+                <span
+                  title={`${ad.ad_versions.length} versioner`}
+                  className="inline-flex items-center gap-1 rounded-full border border-white/30 bg-black/55 px-2 py-0.5 font-mono-num text-[10.5px] font-semibold text-white shadow-sm backdrop-blur-md"
+                >
+                  <Layers className="h-3 w-3" />
+                  {ad.ad_versions.length}
+                </span>
+              </div>
+            )}
 
           {/* Interactive Carousel Controls (Arrows + Slide Counter + Dots) */}
           {carouselSlides && (
@@ -492,7 +521,7 @@ export const AdCard = React.memo(function AdCard({
                 Opret en folder i sidebaren først.
               </p>
             ) : (
-              boards.map((board) => {
+              flattenFoldersForPicker(boards).map(({ board, depth }) => {
                 const selected = ad.board_ids.includes(board.id);
                 return (
                   <button
@@ -500,13 +529,17 @@ export const AdCard = React.memo(function AdCard({
                     type="button"
                     data-no-glass="true"
                     onClick={() => onToggleBoard(ad.id, board.id)}
+                    style={depth > 0 ? { paddingLeft: `${10 + depth * 14}px` } : undefined}
                     className={`flex w-full items-center justify-between rounded-xl px-2.5 py-2 text-left text-xs transition-colors ${
                       selected
                         ? "bg-[#0027eb]/[0.08] font-semibold text-[#0027eb] hover:bg-[#0027eb]/[0.12]"
                         : "font-medium text-[#0F172A] hover:bg-[#F3F5F9]"
                     }`}
                   >
-                    <span className="flex min-w-0 items-center gap-2">
+                    <span className="flex min-w-0 items-center gap-1.5">
+                      {depth > 0 && (
+                        <CornerDownRight className="h-3 w-3 shrink-0 text-[#94A3B8]" />
+                      )}
                       <span
                         className="h-2 w-2 shrink-0 rounded-full"
                         style={{ backgroundColor: board.accent_color }}

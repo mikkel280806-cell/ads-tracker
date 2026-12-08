@@ -11,6 +11,13 @@ import {
   summarizeAdAudience,
   summarizeAdsAudience,
 } from "@/lib/audience-insights";
+import {
+  flattenFoldersForPicker,
+  getChildFolders,
+  getDescendantFolderIds,
+  getFolderPath,
+  normalizeParentId,
+} from "@/lib/folder-tree";
 import { toMcpSafeBrandLogoUrl, toMcpSafeImageUrl } from "@/lib/mcp/media";
 import { hybridAiSearchAds } from "@/lib/ai-enrichment";
 import type { Ad, AdAiAnalysis, Board, Brand, MarketCode } from "@/lib/types";
@@ -56,7 +63,12 @@ export interface EnrichedFolderPreviewAd {
 }
 
 export interface EnrichedFolderSummary extends Board {
+  parent_id: string | null;
+  path: string;
+  depth: number;
+  child_folders_count: number;
   saved_ads_count: number;
+  total_ads_count: number;
   preview_ads: EnrichedFolderPreviewAd[];
 }
 
@@ -159,8 +171,11 @@ interface RpcCatalogStatsRow {
     name: string;
     description: string;
     accent_color: string;
+    parent_id?: string | null;
     created_at: string;
+    child_folders_count?: number;
     saved_ads_count?: number;
+    total_ads_count?: number;
     preview_ads?: EnrichedFolderPreviewAd[];
   }>;
 }
@@ -320,6 +335,7 @@ export function toFolderRow(board: Board) {
     name: board.name,
     description: board.description || "",
     accent_color: board.accent_color || "#0027eb",
+    parent_id: normalizeParentId(board.parent_id),
     created_at: board.created_at || new Date().toISOString(),
   };
 }
@@ -368,22 +384,74 @@ function normalizeFolderSummaries(
   rows: RpcCatalogStatsRow["folders"],
   baseOrigin: string
 ): EnrichedFolderSummary[] {
-  if (!Array.isArray(rows)) return [];
-  return rows.map((f) => ({
-    id: f.id,
-    name: f.name,
-    description: f.description || "",
-    accent_color: f.accent_color || "#0027eb",
-    created_at: f.created_at,
-    saved_ads_count: Number(f.saved_ads_count) || 0,
-    preview_ads: (Array.isArray(f.preview_ads) ? f.preview_ads : []).slice(0, 3).map((p) => ({
-      id: p.id,
-      brand_name: p.brand_name,
-      media_type: p.media_type,
-      headline: p.headline || "",
-      thumbnail_url: toMcpSafeImageUrl(p.thumbnail_url, baseOrigin),
-    })),
-  }));
+  if (!Array.isArray(rows) || rows.length === 0) return [];
+
+  const rawById = new Map<
+    string,
+    {
+      board: Board;
+      child_folders_count?: number;
+      saved_ads_count: number;
+      total_ads_count?: number;
+      preview_ads: EnrichedFolderPreviewAd[];
+    }
+  >();
+
+  const rawBoards: Board[] = rows.map((f) => {
+    const parentId = normalizeParentId(f.parent_id);
+    const board: Board = {
+      id: f.id,
+      name: f.name,
+      description: f.description || "",
+      accent_color: f.accent_color || "#0027eb",
+      parent_id: parentId,
+      created_at: f.created_at,
+    };
+    const savedCount = Number(f.saved_ads_count) || 0;
+    const totalCount =
+      f.total_ads_count !== undefined && f.total_ads_count !== null
+        ? Number(f.total_ads_count) || 0
+        : savedCount;
+
+    rawById.set(f.id, {
+      board,
+      child_folders_count:
+        f.child_folders_count !== undefined && f.child_folders_count !== null
+          ? Number(f.child_folders_count) || 0
+          : undefined,
+      saved_ads_count: savedCount,
+      total_ads_count: totalCount,
+      preview_ads: (Array.isArray(f.preview_ads) ? f.preview_ads : [])
+        .slice(0, 3)
+        .map((p) => ({
+          id: p.id,
+          brand_name: p.brand_name,
+          media_type: p.media_type,
+          headline: p.headline || "",
+          thumbnail_url: toMcpSafeImageUrl(p.thumbnail_url, baseOrigin),
+        })),
+    });
+    return board;
+  });
+
+  const flattened = flattenFoldersForPicker(rawBoards);
+  return flattened.map(({ board, depth, pathLabel }) => {
+    const meta = rawById.get(board.id)!;
+    const childCount =
+      meta.child_folders_count !== undefined
+        ? meta.child_folders_count
+        : getChildFolders(rawBoards, board.id).length;
+    return {
+      ...board,
+      parent_id: normalizeParentId(board.parent_id),
+      path: pathLabel,
+      depth,
+      child_folders_count: childCount,
+      saved_ads_count: meta.saved_ads_count,
+      total_ads_count: meta.total_ads_count ?? meta.saved_ads_count,
+      preview_ads: meta.preview_ads,
+    };
+  });
 }
 
 export async function loadAllBrands(): Promise<Brand[]> {
@@ -454,7 +522,7 @@ export async function loadFolders(): Promise<Board[]> {
 
     const { data, error } = await supabase
       .from("adtrack_folders")
-      .select("id, name, description, accent_color, created_at")
+      .select("id, name, description, accent_color, parent_id, created_at")
       .order("created_at", { ascending: true });
 
     if (error || !data) {
@@ -489,13 +557,22 @@ export async function loadEnrichedFolders(
     return normalizeFolderSummaries(data as RpcCatalogStatsRow["folders"], baseOrigin);
   }
 
-  // Fallback without full-table ad scan: return folder metadata with zeroed counts
+  // Fallback without full-table ad scan: return folder metadata with tree hierarchy
   const folders = await loadFolders();
-  return folders.map((f) => ({
-    ...f,
-    saved_ads_count: 0,
-    preview_ads: [],
-  }));
+  return normalizeFolderSummaries(
+    folders.map((f) => ({
+      id: f.id,
+      name: f.name,
+      description: f.description,
+      accent_color: f.accent_color,
+      parent_id: normalizeParentId(f.parent_id),
+      created_at: f.created_at,
+      saved_ads_count: 0,
+      total_ads_count: 0,
+      preview_ads: [],
+    })),
+    baseOrigin
+  );
 }
 
 function buildSeedBrandVelocities(): Map<string, BrandVelocityData> {
@@ -1271,22 +1348,85 @@ export async function resolveBrand(query: string): Promise<Brand | null> {
   return null;
 }
 
+function splitFolderPathSegments(raw: string): string[] {
+  return raw
+    .split(/\s*[/>›]\s*/)
+    .map((s) => s.trim().toLowerCase())
+    .filter(Boolean);
+}
+
 export async function resolveFolder(
   folderId?: string,
-  folderName?: string
+  folderName?: string,
+  parentId?: string | null
 ): Promise<Board | null> {
   const folders = await loadFolders();
-  if (folderId) {
+  if (folderId && folderId.trim()) {
     const byId = folders.find((f) => f.id === folderId.trim());
     if (byId) return byId;
   }
-  if (folderName) {
-    const target = folderName.trim().toLowerCase();
-    const exact = folders.find((f) => f.name.toLowerCase() === target);
-    if (exact) return exact;
-    const partial = folders.find((f) => f.name.toLowerCase().includes(target));
-    if (partial) return partial;
+
+  if (folderName && folderName.trim()) {
+    const raw = folderName.trim();
+    const target = raw.toLowerCase();
+    const segments = splitFolderPathSegments(raw);
+
+    // 1. Hierarchical path lookup (e.g. "Winning Ads / UGC Hooks")
+    if (segments.length >= 2) {
+      const targetPath = segments.join(" / ");
+      const withPaths = folders.map((f) => ({
+        board: f,
+        pathLower: getFolderPath(folders, f.id)
+          .map((p) => p.name.trim().toLowerCase())
+          .join(" / "),
+      }));
+
+      const exactPath = withPaths.find((item) => item.pathLower === targetPath);
+      if (exactPath) return exactPath.board;
+
+      const suffixPath = withPaths.find(
+        (item) =>
+          item.pathLower.endsWith(` / ${targetPath}`) ||
+          item.pathLower.includes(targetPath)
+      );
+      if (suffixPath) return suffixPath.board;
+    }
+
+    // 2. Scoped lookup inside explicit parentId if provided
+    if (parentId !== undefined) {
+      const normalizedScopeParent = normalizeParentId(parentId);
+      const scopedExact = folders.find(
+        (f) =>
+          normalizeParentId(f.parent_id) === normalizedScopeParent &&
+          f.name.trim().toLowerCase() === target
+      );
+      if (scopedExact) return scopedExact;
+    }
+
+    // 3. Exact name match (prefer top-level folders first when ambiguous)
+    const exactMatches = folders.filter(
+      (f) => f.name.trim().toLowerCase() === target
+    );
+    if (exactMatches.length > 0) {
+      const topLevel = exactMatches.find((f) => !normalizeParentId(f.parent_id));
+      return topLevel || exactMatches[0];
+    }
+
+    // 4. Partial name or full path substring match
+    const partialName = folders.find((f) =>
+      f.name.trim().toLowerCase().includes(target)
+    );
+    if (partialName) return partialName;
+
+    const partialPath = folders.find((f) =>
+      getFolderPath(folders, f.id)
+        .map((p) => p.name.trim().toLowerCase())
+        .join(" / ")
+        .includes(target)
+    );
+    if (partialPath) return partialPath;
   }
+
   return null;
 }
 
@@ -1306,6 +1446,8 @@ export interface SearchAdsFilters {
   has_transcript?: boolean;
   dedicated_lp_only?: boolean;
   folder_id?: string;
+  folder_name?: string;
+  include_subfolders?: boolean;
   sort_by?: "top" | "reach" | "longest" | "duplicated" | "newest";
   limit?: number;
   offset?: number;
@@ -1317,13 +1459,20 @@ export interface SearchAdsFilters {
  * Calls `mcp_search_ads(...)` directly inside Postgres (or `hybridAiSearchAds`
  * when `semantic: true` and `query` is provided) and returns ONLY the requested
  * small slice (default 8, max 15 ads; max 20 when scoped to a folder) plus exact `totalMatched`.
- * Never loads all 5,872 JSONB rows into serverless memory.
+ * Never loads all JSONB rows into serverless memory.
  */
 export async function searchAndRankAds(filters: SearchAdsFilters) {
   const baseOrigin = filters.baseOrigin || "https://app.tryflake.com";
-  const maxLimit = filters.folder_id ? MAX_FOLDER_ADS_LIMIT : MAX_SEARCH_LIMIT;
+  let effectiveFolderId = filters.folder_id?.trim() || undefined;
+  if (!effectiveFolderId && filters.folder_name?.trim()) {
+    const resolvedFolder = await resolveFolder(undefined, filters.folder_name);
+    effectiveFolderId = resolvedFolder?.id;
+  }
+
+  const maxLimit = effectiveFolderId ? MAX_FOLDER_ADS_LIMIT : MAX_SEARCH_LIMIT;
   const limit = Math.min(maxLimit, Math.max(1, filters.limit || DEFAULT_SEARCH_LIMIT));
   const offset = Math.max(0, filters.offset || 0);
+  const includeSubfolders = Boolean(filters.include_subfolders);
 
   let targetBrand: Brand | null = null;
   if (filters.brand && filters.brand !== "all") {
@@ -1364,8 +1513,11 @@ export async function searchAndRankAds(filters: SearchAdsFilters) {
     if (filters.dedicated_lp_only) {
       pool = pool.filter((a) => isDedicatedLandingPage(a.landing_page_path, a.landing_page_url));
     }
-    if (filters.folder_id) {
-      pool = pool.filter((a) => (a.board_ids || []).includes(filters.folder_id!));
+    if (effectiveFolderId) {
+      const allowedFolderIds = includeSubfolders
+        ? new Set(getDescendantFolderIds(await loadFolders(), effectiveFolderId))
+        : new Set([effectiveFolderId]);
+      pool = pool.filter((a) => (a.board_ids || []).some((id) => allowedFolderIds.has(id)));
     }
     if (typeof filters.min_reach === "number" && filters.min_reach > 0) {
       pool = pool.filter((a) => (a.eu_reach || 0) >= filters.min_reach!);
@@ -1432,7 +1584,7 @@ export async function searchAndRankAds(filters: SearchAdsFilters) {
       p_scaled_only: Boolean(filters.scaled_only),
       p_has_transcript: Boolean(filters.has_transcript),
       p_dedicated_lp_only: Boolean(filters.dedicated_lp_only),
-      p_folder_id: filters.folder_id?.trim() || null,
+      p_folder_id: effectiveFolderId || null,
       p_min_active_days:
         typeof filters.min_active_days === "number" && filters.min_active_days > 0
           ? filters.min_active_days
@@ -1451,6 +1603,7 @@ export async function searchAndRankAds(filters: SearchAdsFilters) {
       p_sort_by: filters.sort_by || "top",
       p_limit: limit,
       p_offset: offset,
+      p_include_subfolders: includeSubfolders,
     };
 
     let rpcRes = await supabase.rpc("mcp_search_ads", rpcParams);
@@ -1500,7 +1653,7 @@ export async function searchAndRankAds(filters: SearchAdsFilters) {
   let deduped: Ad[];
   let rankIndex: Map<string, AdRankingMeta>;
 
-  if (targetBrand && !filters.folder_id) {
+  if (targetBrand && !effectiveFolderId) {
     deduped = await loadAdsForBrand(targetBrand.id);
     rankIndex = buildAdRankIndex(deduped, [targetBrand]);
   } else {
@@ -1510,7 +1663,7 @@ export async function searchAndRankAds(filters: SearchAdsFilters) {
   }
 
   let pool = deduped.filter((ad) => {
-    if (!filters.folder_id && isCustomMediaAd(ad)) return false;
+    if (!effectiveFolderId && isCustomMediaAd(ad)) return false;
     return true;
   });
 
@@ -1609,8 +1762,11 @@ export async function searchAndRankAds(filters: SearchAdsFilters) {
     );
   }
 
-  if (filters.folder_id) {
-    pool = pool.filter((a) => (a.board_ids || []).includes(filters.folder_id!));
+  if (effectiveFolderId) {
+    const allowedFolderIds = includeSubfolders
+      ? new Set(getDescendantFolderIds(await loadFolders(), effectiveFolderId))
+      : new Set([effectiveFolderId]);
+    pool = pool.filter((a) => (a.board_ids || []).some((id) => allowedFolderIds.has(id)));
   }
 
   if (filters.query && filters.query.trim()) {
@@ -1673,18 +1829,59 @@ export async function searchAndRankAds(filters: SearchAdsFilters) {
   };
 }
 
+function hasVariation(values: number[]): boolean {
+  if (values.length < 3) return false;
+  const min = Math.min(...values);
+  const max = Math.max(...values);
+  return max > 0 && max > min;
+}
+
+export function buildBrandSparkline(
+  brand: Brand,
+  velocity?: BrandVelocityData | null
+): number[] | undefined {
+  if (Array.isArray(brand.traffic_history) && brand.traffic_history.length >= 3) {
+    const visits = brand.traffic_history
+      .slice(-12)
+      .map((p) => (typeof p?.visits === "number" && Number.isFinite(p.visits) ? Math.max(0, p.visits) : 0));
+    if (hasVariation(visits)) return visits;
+  }
+
+  if (Array.isArray(brand.ads_timeline) && brand.ads_timeline.length >= 3) {
+    const counts = brand.ads_timeline
+      .slice(-12)
+      .map((p) => (typeof p?.count === "number" && Number.isFinite(p.count) ? Math.max(0, p.count) : 0));
+    if (hasVariation(counts)) return counts;
+  }
+
+  if (Array.isArray(brand.ads_history) && brand.ads_history.length >= 3) {
+    const hist = brand.ads_history
+      .slice(-12)
+      .map((v) => (typeof v === "number" && Number.isFinite(v) ? Math.max(0, v) : 0));
+    if (hasVariation(hist)) return hist;
+  }
+
+  if (velocity?.sparkline && velocity.sparkline.some((v) => v > 0)) {
+    const weekly = velocity.sparkline.slice(-12).map((v) => (Number.isFinite(v) && v > 0 ? v : 0));
+    const totalNew = weekly.reduce((sum, v) => sum + v, 0);
+    let running = Math.max(1, (brand.active_ads_count || totalNew) - totalNew);
+    const cumulative = weekly.map((v) => {
+      running += v;
+      return running;
+    });
+    if (cumulative.length >= 2) return cumulative;
+  }
+
+  return undefined;
+}
+
 export function serializeBrandSummary(
   brand: Brand,
   baseOrigin = "https://app.tryflake.com",
   velocity?: BrandVelocityData | null
 ) {
   const rev = estimateShopRevenueSummary(brand);
-  const sparkline =
-    velocity?.sparkline && velocity.sparkline.some((v) => v > 0)
-      ? velocity.sparkline
-      : Array.isArray(brand.ads_history) && brand.ads_history.length > 0
-        ? brand.ads_history.slice(-12)
-        : undefined;
+  const sparkline = buildBrandSparkline(brand, velocity);
 
   return {
     id: brand.id,
@@ -1722,7 +1919,8 @@ export function serializeBrandSummary(
 export function serializeBrandDetail(
   brand: Brand,
   brandAds: Ad[],
-  baseOrigin = "https://app.tryflake.com"
+  baseOrigin = "https://app.tryflake.com",
+  velocity?: BrandVelocityData | null
 ) {
   const rev = estimateShopRevenueSummary(brand, brandAds);
   const audience = summarizeAdsAudience(brandAds);
@@ -1731,6 +1929,7 @@ export function serializeBrandDetail(
   const topAds = sortAdsForExplore(brandAds, rankIndex, true)
     .slice(0, 6)
     .map((ad) => serializeAdSummary(ad, rankIndex.get(ad.id), baseOrigin));
+  const sparkline = buildBrandSparkline(brand, velocity);
 
   const mediaMix = {
     total_unique_ads: brandAds.length,
@@ -1815,6 +2014,8 @@ export function serializeBrandDetail(
       })),
     },
     top_5_ads: topAds,
+    ...(velocity ? { velocity_30d: velocity.velocity_30d } : {}),
+    ...(sparkline ? { sparkline } : {}),
     last_synced_at: brand.last_synced_at,
   };
 }

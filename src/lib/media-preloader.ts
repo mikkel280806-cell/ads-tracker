@@ -11,12 +11,28 @@ import type { Ad } from "./types";
 const preloadedImages = new Set<string>();
 const imageQueue: string[] = [];
 let activeImages = 0;
-const MAX_CONCURRENT_IMAGES = 6;
+const MAX_CONCURRENT_IMAGES = 2;
 
 const preloadedVideos = new Set<string>();
-const videoQueue: string[] = [];
+const videoQueue: Array<{ url: string; bytes: number }> = [];
 let activeVideos = 0;
-const MAX_CONCURRENT_VIDEOS = 2;
+const MAX_CONCURRENT_VIDEOS = 1;
+
+const DEFAULT_VIDEO_PREFETCH_BYTES = 262_144; // 256KB for grid cards
+const REELS_VIDEO_PREFETCH_BYTES = 393_216; // 384KB covers moov atom + opening GOP frames
+
+interface NetworkConnectionLike {
+  saveData?: boolean;
+  effectiveType?: string;
+}
+
+export function isConstrainedNetwork(): boolean {
+  if (typeof navigator === "undefined") return false;
+  const conn = (navigator as unknown as { connection?: NetworkConnectionLike }).connection;
+  if (!conn) return false;
+  if (conn.saveData) return true;
+  return conn.effectiveType === "slow-2g" || conn.effectiveType === "2g";
+}
 
 function scheduleIdle(fn: () => void): void {
   if (typeof window === "undefined") return;
@@ -40,7 +56,13 @@ function drainImageQueue(): void {
       activeImages = Math.max(0, activeImages - 1);
       drainImageQueue();
     };
-    img.onload = done;
+    img.onload = () => {
+      if (typeof img.decode === "function") {
+        img.decode().catch(() => {}).finally(done);
+      } else {
+        done();
+      }
+    };
     img.onerror = done;
     img.src = url;
   }
@@ -59,19 +81,19 @@ export function preloadImage(url?: string | null): void {
 function drainVideoQueue(): void {
   if (typeof window === "undefined") return;
   while (activeVideos < MAX_CONCURRENT_VIDEOS && videoQueue.length > 0) {
-    const url = videoQueue.shift()!;
+    const job = videoQueue.shift()!;
     activeVideos++;
     scheduleIdle(() => {
       const controller = new AbortController();
-      const timeout = window.setTimeout(() => controller.abort(), 3500);
-      // Warm only the opening 256KB segment into HTTP cache (no decoder allocation!)
-      fetch(url, {
-        headers: { Range: "bytes=0-262143" },
+      const timeout = window.setTimeout(() => controller.abort(), 5000);
+      const rangeEnd = Math.max(65_535, job.bytes - 1);
+      // Warm opening segment (moov atom + opening GOP) into HTTP cache
+      fetch(job.url, {
+        headers: { Range: `bytes=0-${rangeEnd}` },
         signal: controller.signal,
         credentials: "omit",
       })
         .then((res) => {
-          // Consume small buffer so browser caches it cleanly
           if (res.ok || res.status === 206) return res.arrayBuffer();
         })
         .catch(() => {})
@@ -84,13 +106,16 @@ function drainVideoQueue(): void {
   }
 }
 
-export function preloadVideo(url?: string | null): void {
+export function preloadVideo(
+  url?: string | null,
+  bytes: number = DEFAULT_VIDEO_PREFETCH_BYTES
+): void {
   if (typeof window === "undefined" || !url || !url.startsWith("http")) return;
-  if (!/\.(mp4|webm|mov)(\?|$)/i.test(url)) return;
+  if (!/\.(mp4|webm|mov|m4v)(\?|$)/i.test(url)) return;
   if (preloadedVideos.has(url)) return;
   preloadedVideos.add(url);
   if (videoQueue.length > 16) videoQueue.splice(0, videoQueue.length - 16);
-  videoQueue.push(url);
+  videoQueue.push({ url, bytes });
   drainVideoQueue();
 }
 
@@ -117,6 +142,55 @@ export function preloadFeedWindow(
     const ad = ads[i];
     if (ad.media_type === "video" && ad.media_url) {
       preloadVideo(ad.media_url);
+      warmedVideos++;
+    }
+  }
+}
+
+/**
+ * Instagram-style multi-tier Reels preloader:
+ * - Decodes poster images + brand logos for the next 6 slides ahead.
+ * - Pre-warms opening 384KB video buffers strictly for slides beyond the
+ *   actively mounted `<video preload="auto">` window (indices +3..+4, up to 2 videos)
+ *   so background Range requests never contend with the active playing video.
+ */
+export function preloadReelsWindow(
+  ads: Ad[],
+  activeIndex: number,
+  posterLookahead = 6,
+  videoRangeLookahead = 2
+): void {
+  if (typeof window === "undefined" || ads.length === 0) return;
+
+  const posterStart = Math.max(0, activeIndex + 1);
+  const posterEnd = Math.min(ads.length, activeIndex + 1 + posterLookahead);
+  for (let i = posterStart; i < posterEnd; i++) {
+    const ad = ads[i];
+    const poster =
+      ad.thumbnail_url ||
+      ad.fallback_image_url ||
+      (ad.media_type !== "video" ? ad.media_url : null);
+    preloadImage(poster);
+    if (ad.brand_logo_url) {
+      preloadImage(ad.brand_logo_url);
+    }
+  }
+
+  // Skip Range video prefetch entirely on Data Saver / 2G connections
+  if (isConstrainedNetwork() || videoRangeLookahead <= 0) return;
+
+  // Warm 384KB opening segment strictly beyond mounted `<video>` slides (+3..+4)
+  let warmedVideos = 0;
+  const videoStart = Math.max(0, activeIndex + 3);
+  const videoEnd = Math.min(ads.length, activeIndex + 10);
+  for (let i = videoStart; i < videoEnd && warmedVideos < videoRangeLookahead; i++) {
+    const ad = ads[i];
+    const firstSlideUrl =
+      Array.isArray(ad.carousel_cards) && ad.carousel_cards.length >= 2
+        ? ad.carousel_cards[0]?.media_url
+        : ad.media_url;
+    if (firstSlideUrl && /\.(mp4|webm|mov|m4v)(\?|$)/i.test(firstSlideUrl)) {
+      preloadVideo(firstSlideUrl, REELS_VIDEO_PREFETCH_BYTES);
       warmedVideos++;
     }
   }

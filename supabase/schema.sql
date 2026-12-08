@@ -53,6 +53,23 @@ create index if not exists idx_adtrack_ads_brand_id on public.adtrack_ads (brand
 create index if not exists idx_adtrack_ads_market on public.adtrack_ads (market);
 create index if not exists idx_adtrack_ads_started on public.adtrack_ads (started_running_at desc);
 
+-- AI Enrichment v2 taxonomy columns (zero-downtime additive)
+alter table public.adtrack_ads
+  add column if not exists creative_format text,
+  add column if not exists funnel_stage text,
+  add column if not exists awareness_level text,
+  add column if not exists is_ai_generated text,
+  add column if not exists visual_tags text[] not null default '{}';
+
+create index if not exists idx_adtrack_ads_creative_format
+  on public.adtrack_ads (creative_format) where creative_format is not null;
+create index if not exists idx_adtrack_ads_funnel_stage
+  on public.adtrack_ads (funnel_stage) where funnel_stage is not null;
+create index if not exists idx_adtrack_ads_awareness_level
+  on public.adtrack_ads (awareness_level) where awareness_level is not null;
+create index if not exists idx_adtrack_ads_visual_tags_gin
+  on public.adtrack_ads using gin (visual_tags);
+
 -- Full-text search across brand, copy, hook & headline
 alter table public.adtrack_ads
   add column if not exists search_tsv tsvector
@@ -75,8 +92,14 @@ create table if not exists public.adtrack_folders (
   name text not null,
   description text not null default '',
   accent_color text not null default '#0027eb',
-  created_at timestamptz not null default now()
+  parent_id text null references public.adtrack_folders(id) on delete cascade,
+  created_at timestamptz not null default now(),
+  constraint adtrack_folders_not_self_parent check (parent_id is null or parent_id <> id)
 );
+
+create index if not exists idx_adtrack_folders_parent_id
+  on public.adtrack_folders (parent_id)
+  where parent_id is not null;
 
 -- Updated_at trigger
 create or replace function public.adtrack_touch_updated_at()

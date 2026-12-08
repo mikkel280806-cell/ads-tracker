@@ -7,7 +7,11 @@ import type { User } from "@supabase/supabase-js";
 import { ChevronsUpDown, LogIn, LogOut, Settings } from "lucide-react";
 import { createSupabaseBrowserClient } from "@/lib/supabase/client";
 import { isSupabaseAuthConfigured } from "@/lib/supabase/config";
-import { markReturningUserClient } from "@/lib/supabase/returning";
+import {
+  clearLoggedInClient,
+  markLoggedInClient,
+  markReturningUserClient,
+} from "@/lib/supabase/returning";
 
 export interface AuthUserMenuProps {
   /**
@@ -69,6 +73,7 @@ export function AuthUserMenu({
         setUser(data.user ?? null);
         if (data.user) {
           markReturningUserClient();
+          markLoggedInClient();
         }
         setHydrated(true);
       })
@@ -85,6 +90,7 @@ export function AuthUserMenu({
       setUser(session?.user ?? null);
       if (session?.user) {
         markReturningUserClient();
+        markLoggedInClient();
       }
       setAvatarFailed(false);
       setHydrated(true);
@@ -126,6 +132,7 @@ export function AuthUserMenu({
     setSigningOut(true);
     try {
       markReturningUserClient();
+      clearLoggedInClient();
       const supabase = createSupabaseBrowserClient();
       if (supabase) {
         await supabase.auth.signOut();
@@ -273,7 +280,7 @@ export function AuthUserMenu({
         aria-haspopup="menu"
         title={email ? `${fullName} (${email})` : fullName}
         onClick={() => setMenuOpen((prev) => !prev)}
-        className="inline-flex h-8 items-center gap-1.5 rounded-full border border-[#E6E9F0] bg-white py-0.5 pl-0.5 pr-2 text-[12px] font-semibold text-[#0F172A] transition-colors hover:border-[#D5DCE8] hover:bg-[#F8FAFC]"
+        className="inline-flex h-8 w-8 items-center justify-center rounded-full border border-[#E6E9F0] bg-white p-0.5 text-[12px] font-semibold text-[#0F172A] transition-colors hover:border-[#D5DCE8] hover:bg-[#F8FAFC] sm:w-auto sm:justify-start sm:gap-1.5 sm:py-0.5 sm:pl-0.5 sm:pr-2"
       >
         {showAvatar ? (
           /* eslint-disable-next-line @next/next/no-img-element */

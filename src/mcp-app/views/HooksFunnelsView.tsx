@@ -74,7 +74,7 @@ export function HooksFunnelsView({
 
   return (
     <div className="flk-stack" style={{ gap: 12 }}>
-      {/* Screenshot 1 — Konvert 2-Column Hook Cards */}
+      {/* Unified Flake Hook Cards */}
       {spokenHooks.length > 0 && (
         <div className="flk-hooks-grid">
           {spokenHooks.map((h) => {
@@ -87,7 +87,7 @@ export function HooksFunnelsView({
             return (
               <div
                 key={h.ad_id}
-                className="flk-hook-card"
+                className="flk-card flk-card-interactive flk-hook-card"
                 role="button"
                 tabIndex={0}
                 onClick={() =>
@@ -103,13 +103,16 @@ export function HooksFunnelsView({
                 <div className="flk-hook-top">
                   <div className="flk-hook-brand">
                     <BrandAvatar
+                      size="sm"
+                      round
                       name={h.brand_name}
                       logoUrl={h.brand_logo_url}
-                      round
                     />
                     <span className="flk-hook-brand-name">{h.brand_name}</span>
                   </div>
-                  {dateLabel && <span className="flk-hook-date">{dateLabel}</span>}
+                  {dateLabel && (
+                    <span className="flk-hook-date">{dateLabel}</span>
+                  )}
                 </div>
 
                 <div className="flk-hook-quote">“{h.hook}”</div>
@@ -136,70 +139,76 @@ export function HooksFunnelsView({
         </div>
       )}
 
-      {/* Compact Dedicated Landing Pages (max 6 rows, hairline list, zero tabs) */}
+      {/* Elevated Card Container for Dedicated Landing Pages */}
       {lps.length > 0 && (
-        <div className="flk-stack" style={{ gap: 5 }}>
+        <div className="flk-stack" style={{ gap: 6 }}>
           <span className="flk-section-label">Landing Pages</span>
-          <div className="flk-list">
-            {lps.map((lp) => (
-              <div key={lp.url} className="flk-list-row">
-                <div className="flk-row" style={{ gap: 6, minWidth: 0, flex: 1 }}>
-                  <span className="flk-pill">{lp.funnel_type}</span>
-                  <span
-                    className="flk-truncate"
-                    style={{ fontWeight: 500, fontSize: 12 }}
-                  >
-                    {lp.path || cleanHost(lp.url)}
-                  </span>
+          <section className="flk-card flk-list-card">
+            <div className="flk-list">
+              {lps.map((lp) => (
+                <div key={lp.url} className="flk-list-row">
+                  <div className="flk-row" style={{ gap: 7, minWidth: 0, flex: 1 }}>
+                    <span className="flk-pill flk-pill-accent">
+                      {lp.funnel_type}
+                    </span>
+                    <span
+                      className="flk-truncate"
+                      style={{ fontWeight: 550, fontSize: 12 }}
+                    >
+                      {lp.path || cleanHost(lp.url)}
+                    </span>
+                  </div>
+                  <div className="flk-row" style={{ gap: 6, flexShrink: 0 }}>
+                    <span className="flk-muted" style={{ fontSize: 11 }}>
+                      {lp.ads_count} ads
+                    </span>
+                    <button
+                      type="button"
+                      className="flk-icon-btn"
+                      title="Åbn landing page"
+                      aria-label="Åbn landing page"
+                      onClick={() => ctx.openLink(lp.url)}
+                    >
+                      <IconExternal size={11} />
+                    </button>
+                  </div>
                 </div>
-                <div className="flk-row" style={{ gap: 6, flexShrink: 0 }}>
-                  <span className="flk-muted" style={{ fontSize: 11 }}>
-                    {lp.ads_count} ads
-                  </span>
+              ))}
+            </div>
+          </section>
+        </div>
+      )}
+
+      {/* Elevated Card Container for Sitemap Funnels (when no dedicated LPs) */}
+      {lps.length === 0 && sitemapFunnels.length > 0 && (
+        <div className="flk-stack" style={{ gap: 6 }}>
+          <span className="flk-section-label">Funnels</span>
+          <section className="flk-card flk-list-card">
+            <div className="flk-list">
+              {sitemapFunnels.map((lp) => (
+                <div key={lp.url} className="flk-list-row">
+                  <div className="flk-row" style={{ gap: 7, minWidth: 0, flex: 1 }}>
+                    <span className="flk-pill flk-pill-accent">{lp.kind}</span>
+                    <span
+                      className="flk-truncate"
+                      style={{ fontWeight: 550, fontSize: 12 }}
+                    >
+                      {lp.path || lp.title || cleanHost(lp.url)}
+                    </span>
+                  </div>
                   <button
                     type="button"
                     className="flk-icon-btn"
-                    title="Åbn landing page"
-                    aria-label="Åbn landing page"
+                    title="Åbn URL"
+                    aria-label="Åbn URL"
                     onClick={() => ctx.openLink(lp.url)}
                   >
                     <IconExternal size={11} />
                   </button>
                 </div>
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
-
-      {/* Compact Sitemap Funnels (only when no dedicated LPs, max 6 rows) */}
-      {lps.length === 0 && sitemapFunnels.length > 0 && (
-        <div className="flk-stack" style={{ gap: 5 }}>
-          <span className="flk-section-label">Funnels</span>
-          <div className="flk-list">
-            {sitemapFunnels.map((lp) => (
-              <div key={lp.url} className="flk-list-row">
-                <div className="flk-row" style={{ gap: 6, minWidth: 0, flex: 1 }}>
-                  <span className="flk-pill">{lp.kind}</span>
-                  <span
-                    className="flk-truncate"
-                    style={{ fontWeight: 500, fontSize: 12 }}
-                  >
-                    {lp.path || lp.title || cleanHost(lp.url)}
-                  </span>
-                </div>
-                <button
-                  type="button"
-                  className="flk-icon-btn"
-                  title="Åbn URL"
-                  aria-label="Åbn URL"
-                  onClick={() => ctx.openLink(lp.url)}
-                >
-                  <IconExternal size={11} />
-                </button>
-              </div>
-            ))}
-          </div>
+              ))}
+            </div>
+          </section>
         </div>
       )}
     </div>

@@ -16,16 +16,19 @@ import {
   Calendar,
   Check,
   ChevronDown,
+  ChevronRight,
   Folder,
   Hammer,
+  Heart,
   Info,
   ListFilter,
   Loader2,
   PackagePlus,
+  Play,
   Plus,
   Radar,
   Search,
-  Sparkles,
+  Send,
   Store,
   Terminal,
   Users,
@@ -35,6 +38,18 @@ import type { Ad, Board, Brand, ConnectorStatus, MarketCode } from "@/lib/types"
 import { SEED_ADS, SEED_BRANDS } from "@/lib/seed-data";
 import { dedupeAds, getActiveDays } from "@/lib/url-parser";
 import { buildAdRankIndex, sortAdsForExplore } from "@/lib/ad-ranking";
+import { isReelEligibleAd } from "@/lib/reels-algorithm";
+import {
+  canMoveFolder,
+  DEFAULT_LIKES_FOLDER,
+  ensureLikesFolder,
+  getChildFolders,
+  getDescendantFolderIds,
+  getFolderPath,
+  isLikesFolder,
+  LIKES_FOLDER_ID,
+} from "@/lib/folder-tree";
+import { createSupabaseBrowserClient } from "@/lib/supabase/client";
 import {
   adMatchesAgeBucket,
   getCountryDisplay,
@@ -43,26 +58,30 @@ import {
 import { preloadFeedWindow } from "@/lib/media-preloader";
 import { AdCard } from "./AdCard";
 import { AdDetailSheet } from "./AdDetailSheet";
+import { AdReelsView } from "./AdReelsView";
 import { CollectionsView } from "./CollectionsView";
 import { ShopsTableView } from "./ShopsTableView";
 import { ShopAnalyticsView } from "./ShopAnalyticsView";
 import { SidebarPixelWave } from "./SidebarPixelWave";
 import { McpModal } from "./McpModal";
 import { AuthUserMenu } from "./AuthUserMenu";
+import { MessagesView } from "./MessagesView";
+import { MobileBottomNav, type MobileNavTarget } from "./MobileBottomNav";
+import { MobileProfileView } from "./MobileProfileView";
+import { ShareToColleagueSheet } from "./ShareToColleagueSheet";
 import {
   ExploreSkeleton,
   FoldersSkeleton,
   ShopAnalyticsSkeleton,
   ShopsSkeleton,
 } from "./Skeletons";
-import { GlassTabBar, GlassTabBarItem } from "@/components/ui/glass-tab-bar";
 import {
   FlakePopover,
   FlakeSelect,
   type FlakeSelectOption,
 } from "@/components/ui/FlakeDropdown";
 
-type ActiveView = "shops" | "explore" | "folders";
+type ActiveView = "shops" | "explore" | "folders" | "messages" | "profile";
 type SortOption = "top" | "reach" | "longest" | "duplicated" | "newest";
 type MinReachFilter = "all" | "10k" | "50k" | "100k" | "500k";
 type GenderFilter = "all" | "Women" | "Men" | "All";
@@ -89,20 +108,33 @@ interface AdVaultAppProps {
 export function AdVaultApp({ initialStatus }: AdVaultAppProps) {
   const [ads, setAds] = useState<Ad[]>(() => dedupeAds(SEED_ADS));
   const [brands, setBrands] = useState<Brand[]>(SEED_BRANDS);
-  const [boards, setBoards] = useState<Board[]>([]);
+  const [boards, setBoards] = useState<Board[]>(() => [DEFAULT_LIKES_FOLDER]);
   const [hydrated, setHydrated] = useState(false);
   const [catalogLoaded, setCatalogLoaded] = useState(false);
   const [fullAdsLoaded, setFullAdsLoaded] = useState(false);
   const [baseServerCounts, setBaseServerCounts] = useState<AdMarketCounts | null>(null);
   const [filteredServerCounts, setFilteredServerCounts] = useState<AdMarketCounts | null>(null);
 
-  // Navigation: ONLY Shops, Explore, Folders!
+  // Navigation: Shops, Explore, Folders, Messages, Profile
   const [view, setView] = useState<ActiveView>("shops");
+  const [unreadDmCount, setUnreadDmCount] = useState(0);
+  const [navUser, setNavUser] = useState<{ avatarUrl: string | null; initials: string }>({
+    avatarUrl: null,
+    initials: "",
+  });
+  const [shareTarget, setShareTarget] = useState<{ ad?: Ad; brand?: Brand } | null>(null);
   const [selectedShopId, setSelectedShopId] = useState<string | null>(null);
+  const shopReturnOriginRef = useRef<{
+    view: ActiveView;
+    scrollY: number;
+    workspaceScrollTop: number;
+  } | null>(null);
   const [selectedFolderId, setSelectedFolderId] = useState<string | null>(null);
   const [quickFolderOpen, setQuickFolderOpen] = useState(false);
   const [quickFolderName, setQuickFolderName] = useState("");
+  const [expandedFolders, setExpandedFolders] = useState<Record<string, boolean>>({});
   const [mcpModalOpen, setMcpModalOpen] = useState(false);
+  const [reelsOpen, setReelsOpen] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
 
   const workspaceScrollRef = useRef<HTMLElement | null>(null);
@@ -126,9 +158,7 @@ export function AdVaultApp({ initialStatus }: AdVaultAppProps) {
   // Explore state
   const [search, setSearch] = useState("");
   const deferredSearch = useDeferredValue(search);
-  const [aiSearchEnabled, setAiSearchEnabled] = useState(false);
   const [aiSearchLoading, setAiSearchLoading] = useState(false);
-  const [aiSearchError, setAiSearchError] = useState<string | null>(null);
   const [aiSearchResult, setAiSearchResult] = useState<{
     query: string;
     mode: "hybrid_vector" | "fts_fallback";
@@ -140,6 +170,9 @@ export function AdVaultApp({ initialStatus }: AdVaultAppProps) {
   const aiSearchAbortRef = useRef<AbortController | null>(null);
   const [marketFilter, setMarketFilter] = useState<"ALL" | MarketCode>("ALL");
   const [mediaFilter, setMediaFilter] = useState<"all" | "video" | "image" | "carousel">("all");
+  const [creativeFormatFilter, setCreativeFormatFilter] = useState<string>("all");
+  const [funnelFilter, setFunnelFilter] = useState<"all" | "TOF" | "MOF" | "BOF">("all");
+  const [awarenessFilter, setAwarenessFilter] = useState<string>("all");
   const [platformFilter, setPlatformFilter] = useState<string>("all");
   const [countryFilter, setCountryFilter] = useState<string>("all");
   const [genderFilter, setGenderFilter] = useState<GenderFilter>("all");
@@ -325,7 +358,9 @@ export function AdVaultApp({ initialStatus }: AdVaultAppProps) {
         }
         if (savedBoards) {
           const parsed = JSON.parse(savedBoards);
-          if (Array.isArray(parsed) && parsed.length > 0) setBoards(parsed);
+          if (Array.isArray(parsed) && parsed.length > 0) {
+            setBoards(ensureLikesFolder(parsed));
+          }
         }
       } catch {
         // fallback to scraped catalog
@@ -346,7 +381,7 @@ export function AdVaultApp({ initialStatus }: AdVaultAppProps) {
               setBrands(data.brands);
             }
             if (Array.isArray(data.folders)) {
-              setBoards(data.folders);
+              setBoards(ensureLikesFolder(data.folders));
             }
             if (
               data.adCounts &&
@@ -463,6 +498,73 @@ export function AdVaultApp({ initialStatus }: AdVaultAppProps) {
     };
   }, []);
 
+  // Keep mobile Profile nav avatar + unread DM badge synchronized
+  useEffect(() => {
+    const supabase = createSupabaseBrowserClient();
+    let active = true;
+
+    const extractNavUser = (
+      user: { email?: string; user_metadata?: Record<string, unknown> } | null
+    ) => {
+      if (!user) {
+        setNavUser({ avatarUrl: null, initials: "" });
+        return;
+      }
+      const meta = (user.user_metadata ?? {}) as Record<string, unknown>;
+      const rawName =
+        (typeof meta.full_name === "string" && meta.full_name.trim()) ||
+        (typeof meta.name === "string" && meta.name.trim()) ||
+        user.email?.split("@")[0] ||
+        "F";
+      const avatarUrl =
+        (typeof meta.avatar_url === "string" && meta.avatar_url.trim()) ||
+        (typeof meta.picture === "string" && meta.picture.trim()) ||
+        null;
+      const parts = rawName.split(/\s+/).filter(Boolean);
+      const initials =
+        parts.length >= 2
+          ? `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase()
+          : rawName.slice(0, 2).toUpperCase();
+      setNavUser({ avatarUrl, initials });
+    };
+
+    let unsubscribe: (() => void) | null = null;
+    if (supabase) {
+      supabase.auth
+        .getUser()
+        .then(({ data }) => {
+          if (active) extractNavUser(data.user ?? null);
+        })
+        .catch(() => {});
+      const {
+        data: { subscription },
+      } = supabase.auth.onAuthStateChange((_event, session) => {
+        if (active) extractNavUser(session?.user ?? null);
+      });
+      unsubscribe = () => subscription.unsubscribe();
+    }
+
+    const fetchUnreadDms = () => {
+      fetch("/api/dm?summaryOnly=1", { cache: "no-store" })
+        .then((res) => (res.ok ? res.json() : null))
+        .then((data) => {
+          if (active && data?.ok && typeof data.unreadTotal === "number") {
+            setUnreadDmCount(data.unreadTotal);
+          }
+        })
+        .catch(() => {});
+    };
+
+    fetchUnreadDms();
+    const poll = window.setInterval(fetchUnreadDms, 30_000);
+
+    return () => {
+      active = false;
+      unsubscribe?.();
+      window.clearInterval(poll);
+    };
+  }, []);
+
   useEffect(() => {
     if (!hydrated) return;
     const timer = window.setTimeout(() => {
@@ -505,17 +607,76 @@ export function AdVaultApp({ initialStatus }: AdVaultAppProps) {
       const existing = prev.find((a) => a.id === adId);
       if (!existing) return prev;
       const hasBoard = existing.board_ids.includes(boardId);
+      const nextBoardIds = hasBoard
+        ? existing.board_ids.filter((id) => id !== boardId)
+        : [...existing.board_ids, boardId];
       const updatedAd: Ad = {
         ...existing,
-        board_ids: hasBoard
-          ? existing.board_ids.filter((id) => id !== boardId)
-          : [...existing.board_ids, boardId],
+        board_ids: nextBoardIds,
+        is_favorite:
+          boardId === LIKES_FOLDER_ID ? !hasBoard : existing.is_favorite,
       };
       syncCatalog({ action: "upsert_ad", ad: updatedAd });
       // Foreplay-style permanent archiving: whenever an ad is saved to a folder,
       // permanently mirror its expiring Meta CDN video & thumbnail into our own storage!
       if (
         !hasBoard &&
+        (updatedAd.media_url.includes("fbcdn.net") ||
+          updatedAd.thumbnail_url.includes("fbcdn.net"))
+      ) {
+        adToArchive = updatedAd;
+      }
+      return prev.map((a) => (a.id === adId ? updatedAd : a));
+    });
+
+    if (adToArchive) {
+      const snapshot = adToArchive as Ad;
+      fetch("/api/archive-media", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ad: snapshot }),
+      })
+        .then((res) => (res.ok ? res.json() : null))
+        .then((data) => {
+          if (data?.ok && data.archived && data.ad) {
+            setAds((prev) =>
+              prev.map((a) =>
+                a.id === snapshot.id
+                  ? {
+                      ...a,
+                      media_url: data.ad.media_url,
+                      thumbnail_url: data.ad.thumbnail_url,
+                      fallback_image_url: data.ad.fallback_image_url,
+                      audio_url: data.ad.audio_url,
+                    }
+                  : a
+              )
+            );
+          }
+        })
+        .catch(() => {});
+    }
+  }, []);
+
+  const handleToggleFavorite = useCallback((adId: string, nextFav: boolean) => {
+    let adToArchive: Ad | null = null;
+    setAds((prev) => {
+      const existing = prev.find((a) => a.id === adId);
+      if (!existing) return prev;
+      const hasLikesBoard = existing.board_ids.includes(LIKES_FOLDER_ID);
+      const nextBoardIds = nextFav
+        ? hasLikesBoard
+          ? existing.board_ids
+          : [...existing.board_ids, LIKES_FOLDER_ID]
+        : existing.board_ids.filter((id) => id !== LIKES_FOLDER_ID);
+      const updatedAd: Ad = {
+        ...existing,
+        is_favorite: nextFav,
+        board_ids: nextBoardIds,
+      };
+      syncCatalog({ action: "upsert_ad", ad: updatedAd });
+      if (
+        nextFav &&
         (updatedAd.media_url.includes("fbcdn.net") ||
           updatedAd.thumbnail_url.includes("fbcdn.net"))
       ) {
@@ -566,13 +727,15 @@ export function AdVaultApp({ initialStatus }: AdVaultAppProps) {
     syncCatalog({ action: "upsert_brand", brand: updatedBrand });
   };
 
-  const handleUpdateAd = (adId: string, patch: Partial<Ad>) => {
-    const existing = ads.find((a) => a.id === adId);
-    if (!existing) return;
-    const updatedAd: Ad = { ...existing, ...patch };
-    setAds((prev) => prev.map((a) => (a.id === adId ? updatedAd : a)));
-    syncCatalog({ action: "upsert_ad", ad: updatedAd });
-  };
+  const handleUpdateAd = useCallback((adId: string, patch: Partial<Ad>) => {
+    setAds((prev) => {
+      const existing = prev.find((a) => a.id === adId);
+      if (!existing) return prev;
+      const updatedAd: Ad = { ...existing, ...patch };
+      syncCatalog({ action: "upsert_ad", ad: updatedAd });
+      return prev.map((a) => (a.id === adId ? updatedAd : a));
+    });
+  }, []);
 
   const handleDeleteAd = (adId: string) => {
     setAds((prev) => prev.filter((a) => a.id !== adId));
@@ -617,53 +780,93 @@ export function AdVaultApp({ initialStatus }: AdVaultAppProps) {
     });
   };
 
-  const handleCreateBoard = (name: string, accentColor?: string) => {
+  const handleCreateBoard = (
+    name: string,
+    accentColor?: string,
+    parentId?: string | null
+  ) => {
     const palette = ["#0027eb", "#16a34a", "#d97706", "#e11d48", "#0284c7"];
+    const cleanParentId = parentId || null;
     const board: Board = {
       id: `folder-${Date.now()}`,
       name,
       description: "Personlig folder til videoer og Meta ads",
       accent_color: accentColor || palette[boards.length % palette.length],
+      parent_id: cleanParentId,
       created_at: new Date().toISOString(),
     };
     setBoards((prev) => [...prev, board]);
+    if (cleanParentId) {
+      setExpandedFolders((prev) => ({ ...prev, [cleanParentId]: true }));
+    }
     syncCatalog({ action: "upsert_folder", folder: board });
-    showToast(`Folder "${name}" oprettet`);
+    showToast(
+      cleanParentId ? `Subfolder "${name}" oprettet` : `Folder "${name}" oprettet`
+    );
   };
 
   const handleUpdateBoard = (
     boardId: string,
-    patch: { name: string; accent_color: string }
+    patch: { name: string; accent_color: string; parent_id?: string | null }
   ) => {
     const existing = boards.find((b) => b.id === boardId);
     if (!existing) return;
     const cleanName = patch.name.trim() || existing.name;
+    const requestedParent =
+      patch.parent_id !== undefined
+        ? patch.parent_id || null
+        : existing.parent_id ?? null;
+    const safeParentId = canMoveFolder(boards, boardId, requestedParent)
+      ? requestedParent
+      : existing.parent_id ?? null;
+
     const updated: Board = {
       ...existing,
       name: cleanName,
       accent_color: patch.accent_color || existing.accent_color,
+      parent_id: safeParentId,
     };
     setBoards((prev) => prev.map((b) => (b.id === boardId ? updated : b)));
+    if (safeParentId) {
+      setExpandedFolders((prev) => ({ ...prev, [safeParentId]: true }));
+    }
     syncCatalog({ action: "upsert_folder", folder: updated });
     showToast(`Folder "${cleanName}" opdateret`);
   };
 
   const handleDeleteBoard = (boardId: string) => {
-    setBoards((prev) => prev.filter((b) => b.id !== boardId));
+    if (isLikesFolder(boardId)) return;
+    const deleted = boards.find((b) => b.id === boardId);
+    const toDelete = new Set(getDescendantFolderIds(boards, boardId));
+
+    const affectedAds: Ad[] = [];
+    setBoards((prev) => prev.filter((b) => !toDelete.has(b.id)));
     setAds((prev) =>
-      prev.map((a) => ({
-        ...a,
-        board_ids: a.board_ids.filter((id) => id !== boardId),
-      }))
+      prev.map((a) => {
+        const hasDeleted = a.board_ids.some((id) => toDelete.has(id));
+        if (!hasDeleted) return a;
+        const cleaned: Ad = {
+          ...a,
+          board_ids: a.board_ids.filter((id) => !toDelete.has(id)),
+        };
+        affectedAds.push(cleaned);
+        return cleaned;
+      })
     );
     setBrands((prev) =>
       prev.map((b) => ({
         ...b,
-        folder_ids: (b.folder_ids || []).filter((id) => id !== boardId),
+        folder_ids: (b.folder_ids || []).filter((id) => !toDelete.has(id)),
       }))
     );
+
     syncCatalog({ action: "delete_folder", folderId: boardId });
-    if (selectedFolderId === boardId) setSelectedFolderId(null);
+    for (const ad of affectedAds) {
+      syncCatalog({ action: "upsert_ad", ad });
+    }
+    if (selectedFolderId && toDelete.has(selectedFolderId)) {
+      setSelectedFolderId(deleted?.parent_id ?? null);
+    }
   };
 
   const handleAddCustomAd = (newAd: Ad) => {
@@ -679,6 +882,13 @@ export function AdVaultApp({ initialStatus }: AdVaultAppProps) {
 
   const openShopAnalytics = useCallback(
     (brandId: string) => {
+      if (!selectedShopId) {
+        shopReturnOriginRef.current = {
+          view,
+          scrollY: typeof window !== "undefined" ? window.scrollY : 0,
+          workspaceScrollTop: workspaceScrollRef.current?.scrollTop ?? 0,
+        };
+      }
       navigateWithSkeleton(() => {
         setSelectedShopId(brandId);
         setView("shops");
@@ -699,17 +909,39 @@ export function AdVaultApp({ initialStatus }: AdVaultAppProps) {
           });
       }
     },
-    [navigateWithSkeleton]
+    [navigateWithSkeleton, selectedShopId, view]
   );
+
+  const closeShopAnalytics = useCallback(() => {
+    const origin = shopReturnOriginRef.current;
+    shopReturnOriginRef.current = null;
+    startTransition(() => {
+      setSelectedShopId(null);
+      if (origin && origin.view !== "shops") {
+        setView(origin.view);
+      }
+    });
+    if (origin) {
+      const { scrollY, workspaceScrollTop } = origin;
+      requestAnimationFrame(() => {
+        requestAnimationFrame(() => {
+          workspaceScrollRef.current?.scrollTo({
+            top: workspaceScrollTop,
+            behavior: "auto",
+          });
+          window.scrollTo({ top: scrollY, behavior: "auto" });
+        });
+      });
+    }
+  }, []);
 
   const runAiSearch = useCallback(
     async (rawQuery: string) => {
       const q = rawQuery.trim();
       aiSearchAbortRef.current?.abort();
 
-      if (!q) {
+      if (q.length < 2) {
         setAiSearchLoading(false);
-        setAiSearchError(null);
         setAiSearchResult(null);
         return;
       }
@@ -717,7 +949,6 @@ export function AdVaultApp({ initialStatus }: AdVaultAppProps) {
       const controller = new AbortController();
       aiSearchAbortRef.current = controller;
       setAiSearchLoading(true);
-      setAiSearchError(null);
 
       try {
         const res = await fetch("/api/ai-search", {
@@ -728,6 +959,9 @@ export function AdVaultApp({ initialStatus }: AdVaultAppProps) {
             query: q,
             market: marketFilter !== "ALL" ? marketFilter : undefined,
             mediaType: mediaFilter !== "all" ? mediaFilter : undefined,
+            creativeFormat: creativeFormatFilter !== "all" ? creativeFormatFilter : undefined,
+            funnelStage: funnelFilter !== "all" ? funnelFilter : undefined,
+            awarenessLevel: awarenessFilter !== "all" ? awarenessFilter : undefined,
             brandId: brandFilter !== "all" ? brandFilter : undefined,
             limit: 60,
           }),
@@ -736,9 +970,6 @@ export function AdVaultApp({ initialStatus }: AdVaultAppProps) {
         if (controller.signal.aborted) return;
 
         if (!res.ok || !data?.ok || !Array.isArray(data.ads)) {
-          setAiSearchError(
-            data?.error || data?.message || "Kunne ikke udføre AI-søgning lige nu."
-          );
           setAiSearchResult(null);
           return;
         }
@@ -757,7 +988,7 @@ export function AdVaultApp({ initialStatus }: AdVaultAppProps) {
           ads: matchedAds,
         });
 
-        // Merge any ads not yet streamed into local catalog so opening/saving/analyzing works seamlessly
+        // Merge any ads not yet streamed into local catalog so opening/saving works seamlessly
         if (matchedAds.length > 0) {
           startTransition(() => {
             setAds((prev) => {
@@ -770,38 +1001,31 @@ export function AdVaultApp({ initialStatus }: AdVaultAppProps) {
         }
       } catch (err) {
         if ((err as { name?: string })?.name === "AbortError") return;
-        setAiSearchError("Netværksfejl ved AI-søgning. Prøv igen.");
-        setAiSearchResult(null);
       } finally {
         if (!controller.signal.aborted) {
           setAiSearchLoading(false);
         }
       }
     },
-    [marketFilter, mediaFilter, brandFilter]
+    [marketFilter, mediaFilter, creativeFormatFilter, funnelFilter, awarenessFilter, brandFilter]
   );
 
-  // Debounced (~450ms) AI Search execution when AI Search toggle is active
+  // Always-on debounced (~350ms) hybrid semantic + FTS search for every Explore search
   useEffect(() => {
-    if (!aiSearchEnabled) {
-      aiSearchAbortRef.current?.abort();
-      return;
-    }
-
     const q = search.trim();
-    if (!q) {
+    if (q.length < 2) {
       aiSearchAbortRef.current?.abort();
       return;
     }
 
     const timer = window.setTimeout(() => {
       void runAiSearch(q);
-    }, 450);
+    }, 350);
 
     return () => {
       window.clearTimeout(timer);
     };
-  }, [aiSearchEnabled, search, runAiSearch]);
+  }, [search, runAiSearch]);
 
   // Brand-relative Ad Rank & Impressions intelligence index across all deduplicated ads
   const dedupedAds = useMemo(() => dedupeAds(ads), [ads]);
@@ -840,6 +1064,17 @@ export function AdVaultApp({ initialStatus }: AdVaultAppProps) {
         ) {
           return false;
         }
+      }
+      if (creativeFormatFilter !== "all") {
+        const cf = (ad.ai_analysis?.creative_format || "").toLowerCase();
+        if (cf !== creativeFormatFilter.toLowerCase()) return false;
+      }
+      if (funnelFilter !== "all") {
+        if ((ad.ai_analysis?.funnel_stage || "").toUpperCase() !== funnelFilter) return false;
+      }
+      if (awarenessFilter !== "all") {
+        const aw = (ad.ai_analysis?.awareness_level || "").toLowerCase();
+        if (aw !== awarenessFilter.toLowerCase()) return false;
       }
       if (timeFilter !== "all") {
         const days = getActiveDays(ad.started_running_at);
@@ -887,15 +1122,27 @@ export function AdVaultApp({ initialStatus }: AdVaultAppProps) {
         if (rankMax !== null && br > rankMax) return false;
       }
       if (q) {
+        const ai = ad.ai_analysis;
         const haystack = [
           ad.brand_name,
           ad.brand_handle,
           ad.headline,
           ad.primary_text,
           ad.extracted_hook,
+          ad.ai_transcript,
           ad.hook_category,
           ad.landing_page_url,
           ad.cta_text,
+          ai?.creative_format,
+          ai?.content_style,
+          ai?.funnel_stage,
+          ai?.awareness_level,
+          ai?.scene_description,
+          ai?.semantic_summary,
+          ai?.visual_hook,
+          ai?.creative_target,
+          ...(ai?.visual_style || []),
+          ...(ai?.visual_tags || []),
         ]
           .filter(Boolean)
           .join(" ")
@@ -909,6 +1156,9 @@ export function AdVaultApp({ initialStatus }: AdVaultAppProps) {
     adRankIndex,
     brandFilter,
     mediaFilter,
+    creativeFormatFilter,
+    funnelFilter,
+    awarenessFilter,
     platformFilter,
     countryFilter,
     genderFilter,
@@ -922,15 +1172,60 @@ export function AdVaultApp({ initialStatus }: AdVaultAppProps) {
   ]);
 
   const isAiSearchActive = Boolean(
-    aiSearchEnabled && search.trim().length > 0 && aiSearchResult
+    search.trim().length >= 2 &&
+      aiSearchResult &&
+      aiSearchResult.query === search.trim()
   );
 
-  // Filtered & sorted Explore ads (only tracked paid ads — excludes personal folder uploads / organic IG Reels)
+  // Filtered & sorted Explore ads (merges always-on AI semantic hits on top with local matches)
   const visibleAds = useMemo(() => {
+    const localMarketList =
+      marketFilter === "ALL"
+        ? nonMarketFilteredAds
+        : nonMarketFilteredAds.filter((ad) =>
+            marketFilter === "DK" ? ad.market === "DK" : ad.market !== "DK"
+          );
+
     if (isAiSearchActive && aiSearchResult) {
-      return aiSearchResult.ads
+      const serverFiltered = aiSearchResult.ads
         .map((ad) => dedupedAdsById.get(ad.id) ?? ad)
         .filter((ad) => {
+          if (marketFilter !== "ALL") {
+            if (marketFilter === "DK" && ad.market !== "DK") return false;
+            if (marketFilter === "US" && ad.market === "DK") return false;
+          }
+          if (brandFilter !== "all" && ad.brand_id !== brandFilter) {
+            return false;
+          }
+          if (mediaFilter !== "all") {
+            const isRealCarousel =
+              ad.media_type === "carousel" &&
+              Array.isArray(ad.carousel_cards) &&
+              ad.carousel_cards.length >= 2;
+            if (mediaFilter === "carousel" && !isRealCarousel) return false;
+            if (mediaFilter === "video" && (ad.media_type !== "video" || isRealCarousel)) {
+              return false;
+            }
+            if (
+              mediaFilter === "image" &&
+              (ad.media_type === "video" || isRealCarousel)
+            ) {
+              return false;
+            }
+          }
+          if (creativeFormatFilter !== "all") {
+            const cf = (ad.ai_analysis?.creative_format || "").toLowerCase();
+            if (cf !== creativeFormatFilter.toLowerCase()) return false;
+          }
+          if (funnelFilter !== "all") {
+            if ((ad.ai_analysis?.funnel_stage || "").toUpperCase() !== funnelFilter) {
+              return false;
+            }
+          }
+          if (awarenessFilter !== "all") {
+            const aw = (ad.ai_analysis?.awareness_level || "").toLowerCase();
+            if (aw !== awarenessFilter.toLowerCase()) return false;
+          }
           if (timeFilter !== "all") {
             const days = getActiveDays(ad.started_running_at);
             if (timeFilter === "7d" && days > 7) return false;
@@ -978,14 +1273,13 @@ export function AdVaultApp({ initialStatus }: AdVaultAppProps) {
           }
           return true;
         });
+
+      const seenIds = new Set(serverFiltered.map((a) => a.id));
+      const extras = localMarketList.filter((a) => !seenIds.has(a.id));
+      return [...serverFiltered, ...extras];
     }
 
-    const list =
-      marketFilter === "ALL"
-        ? nonMarketFilteredAds
-        : nonMarketFilteredAds.filter((ad) =>
-            marketFilter === "DK" ? ad.market === "DK" : ad.market !== "DK"
-          );
+    const list = localMarketList;
 
     if (sortBy !== "top") {
       return [...list].sort((a, b) => {
@@ -1015,6 +1309,10 @@ export function AdVaultApp({ initialStatus }: AdVaultAppProps) {
     isAiSearchActive,
     aiSearchResult,
     dedupedAdsById,
+    mediaFilter,
+    creativeFormatFilter,
+    funnelFilter,
+    awarenessFilter,
     timeFilter,
     platformFilter,
     countryFilter,
@@ -1044,6 +1342,9 @@ export function AdVaultApp({ initialStatus }: AdVaultAppProps) {
 
   const activeFilterCount =
     (mediaFilter !== "all" ? 1 : 0) +
+    (creativeFormatFilter !== "all" ? 1 : 0) +
+    (funnelFilter !== "all" ? 1 : 0) +
+    (awarenessFilter !== "all" ? 1 : 0) +
     (platformFilter !== "all" ? 1 : 0) +
     (countryFilter !== "all" ? 1 : 0) +
     (genderFilter !== "all" ? 1 : 0) +
@@ -1065,6 +1366,9 @@ export function AdVaultApp({ initialStatus }: AdVaultAppProps) {
     setBrandFilter("all");
     setTimeFilter("all");
     setMediaFilter("all");
+    setCreativeFormatFilter("all");
+    setFunnelFilter("all");
+    setAwarenessFilter("all");
     setPlatformFilter("all");
     setCountryFilter("all");
     setGenderFilter("all");
@@ -1077,7 +1381,6 @@ export function AdVaultApp({ initialStatus }: AdVaultAppProps) {
     setRankMaxDraft("");
     setSearch("");
     setAiSearchResult(null);
-    setAiSearchError(null);
     setVisibleLimit(48);
   };
 
@@ -1347,12 +1650,13 @@ export function AdVaultApp({ initialStatus }: AdVaultAppProps) {
       ...brands.map((b) => ({
         value: b.id,
         label: b.name,
-        icon: b.logo_url ? (
+        icon:
+          b.logo_url && !b.logo_url.startsWith("data:,") ? (
           /* eslint-disable-next-line @next/next/no-img-element */
           <img
             src={b.logo_url}
             alt=""
-            className="h-4 w-4 rounded-full border border-[#ECEFF5] bg-white object-contain p-[1px]"
+            className="h-4 w-4 rounded-full border border-[#ECEFF5] bg-white object-cover"
           />
         ) : (
           <span
@@ -1376,6 +1680,104 @@ export function AdVaultApp({ initialStatus }: AdVaultAppProps) {
     ],
     []
   );
+
+  const activeAncestorIds = useMemo(() => {
+    if (!selectedFolderId) return new Set<string>();
+    return new Set(
+      getFolderPath(boards, selectedFolderId)
+        .slice(0, -1)
+        .map((b) => b.id)
+    );
+  }, [boards, selectedFolderId]);
+
+  const renderSidebarFolderNode = (board: Board, depth = 0): React.ReactNode => {
+    const children = getChildFolders(boards, board.id);
+    const hasChildren = children.length > 0;
+    const isExpanded =
+      Boolean(expandedFolders[board.id]) || activeAncestorIds.has(board.id);
+    const descendantIds = new Set(getDescendantFolderIds(boards, board.id));
+    const count = ads.filter((a) =>
+      a.board_ids.some((id) => descendantIds.has(id))
+    ).length;
+    const active = view === "folders" && selectedFolderId === board.id;
+
+    return (
+      <div key={board.id} className="space-y-0.5">
+        <div
+          className="flex items-center rounded-lg pr-2 transition-colors hover:bg-white/[0.06]"
+          style={{
+            paddingLeft: `${depth * 12 + 4}px`,
+            ...(active
+              ? {
+                  backgroundColor: "rgba(255,255,255,0.11)",
+                  color: "#FFFFFF",
+                  boxShadow: "inset 0 1px 0 rgba(255,255,255,0.14)",
+                }
+              : { color: "rgba(255,255,255,0.54)" }),
+          }}
+        >
+          {hasChildren ? (
+            <button
+              type="button"
+              data-no-glass="true"
+              onClick={() =>
+                setExpandedFolders((prev) => ({
+                  ...prev,
+                  [board.id]: !isExpanded,
+                }))
+              }
+              aria-label={isExpanded ? `Skjul ${board.name}` : `Vis ${board.name}`}
+              className="flex h-6 w-5 shrink-0 items-center justify-center rounded text-white/45 hover:text-white"
+            >
+              <ChevronRight
+                className={`h-3 w-3 transition-transform duration-150 ${
+                  isExpanded ? "rotate-90 text-white/75" : ""
+                }`}
+              />
+            </button>
+          ) : (
+            <span className="w-5 shrink-0" aria-hidden="true" />
+          )}
+
+          <button
+            type="button"
+            onClick={() => {
+              navigateWithSkeleton(() => {
+                setSelectedFolderId(board.id);
+                setSelectedShopId(null);
+                setView("folders");
+              });
+            }}
+            className="flex min-w-0 flex-1 items-center justify-between py-1.5 text-left text-[12.5px]"
+          >
+            <span className="flex min-w-0 items-center gap-2">
+              {isLikesFolder(board.id) ? (
+                <Heart
+                  className="h-3 w-3 shrink-0 fill-current"
+                  style={{ color: board.accent_color }}
+                />
+              ) : (
+                <span
+                  className="h-2 w-2 shrink-0 rounded-full"
+                  style={{ backgroundColor: board.accent_color }}
+                />
+              )}
+              <span className="truncate">{board.name}</span>
+            </span>
+            <span className="ml-2 shrink-0 font-mono-num text-[10.5px] text-white/35">
+              {count}
+            </span>
+          </button>
+        </div>
+
+        {hasChildren && isExpanded && (
+          <div className="space-y-0.5">
+            {children.map((child) => renderSidebarFolderNode(child, depth + 1))}
+          </div>
+        )}
+      </div>
+    );
+  };
 
   return (
     <>
@@ -1401,16 +1803,17 @@ export function AdVaultApp({ initialStatus }: AdVaultAppProps) {
         />
       </button>
       <div className="flex items-center gap-2">
-        <button
-          type="button"
-          data-no-glass="true"
-          onClick={() => setMcpModalOpen(true)}
-          className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[#E6E9F0] bg-[#F8FAFC] px-2.5 text-[11.5px] font-semibold text-[#0F172A] transition-colors hover:bg-[#F1F5F9]"
-        >
-          <Terminal className="h-3.5 w-3.5 text-[#0F172A]" />
-          MCP
-        </button>
-        <AuthUserMenu variant="light" />
+        {view === "explore" && !selectedShop && (
+          <button
+            type="button"
+            data-no-glass="true"
+            onClick={() => setReelsOpen(true)}
+            aria-label="Åbn Shorts-tilstand"
+            className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-[#E6E9F0] bg-[#F8FAFC] text-[#0F172A] transition-colors hover:bg-[#F1F5F9] active:scale-95"
+          >
+            <Play className="h-3.5 w-3.5 fill-current text-[#0F172A]" />
+          </button>
+        )}
       </div>
     </header>
     <div className="flake-app-shell flex w-full overflow-hidden bg-[#F7F8FB] lg:bg-[#050811]">
@@ -1497,6 +1900,37 @@ export function AdVaultApp({ initialStatus }: AdVaultAppProps) {
               Ads
             </span>
           </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              navigateWithSkeleton(() => {
+                setView("messages");
+                setSelectedShopId(null);
+                setSelectedFolderId(null);
+              });
+            }}
+            className="flex w-full items-center justify-between rounded-xl px-3 py-2.5 font-display text-[13.5px] font-semibold transition-all"
+            style={
+              view === "messages"
+                ? {
+                    backgroundColor: "rgba(255,255,255,0.11)",
+                    color: "#FFFFFF",
+                    boxShadow: "inset 0 1px 0 rgba(255,255,255,0.12)",
+                  }
+                : { color: "rgba(255,255,255,0.62)" }
+            }
+          >
+            <span className="flex items-center gap-2.5">
+              <Send className="h-[17px] w-[17px]" />
+              Beskeder
+            </span>
+            {unreadDmCount > 0 && (
+              <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-[#e11d48] px-1 font-mono-num text-[10px] font-bold text-white">
+                {unreadDmCount}
+              </span>
+            )}
+          </button>
         </div>
 
         {/* SECTION 2: FOLDERS */}
@@ -1566,46 +2000,11 @@ export function AdVaultApp({ initialStatus }: AdVaultAppProps) {
             </form>
           )}
 
-          {/* Direct Folder List */}
-          <div className="min-h-0 flex-1 space-y-0.5 overflow-y-auto pl-2 pt-1">
-            {boards.map((board) => {
-              const count = ads.filter((a) => a.board_ids.includes(board.id)).length;
-              const active = view === "folders" && selectedFolderId === board.id;
-              return (
-                <button
-                  key={board.id}
-                  type="button"
-                  onClick={() => {
-                    navigateWithSkeleton(() => {
-                      setSelectedFolderId(board.id);
-                      setSelectedShopId(null);
-                      setView("folders");
-                    });
-                  }}
-                  className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-[12.5px] transition-colors hover:bg-white/[0.06]"
-                  style={
-                    active
-                      ? {
-                          backgroundColor: "rgba(255,255,255,0.11)",
-                          color: "#FFFFFF",
-                          boxShadow: "inset 0 1px 0 rgba(255,255,255,0.14)",
-                        }
-                      : { color: "rgba(255,255,255,0.54)" }
-                  }
-                >
-                  <span className="flex min-w-0 items-center gap-2">
-                    <span
-                      className="h-2 w-2 shrink-0 rounded-full"
-                      style={{ backgroundColor: board.accent_color }}
-                    />
-                    <span className="truncate">{board.name}</span>
-                  </span>
-                  <span className="font-mono-num text-[10.5px] text-white/35">
-                    {count}
-                  </span>
-                </button>
-              );
-            })}
+          {/* Nested Folder Tree List */}
+          <div className="min-h-0 flex-1 space-y-0.5 overflow-y-auto pl-1 pt-1">
+            {getChildFolders(boards, null).map((board) =>
+              renderSidebarFolderNode(board, 0)
+            )}
           </div>
         </div>
 
@@ -1701,27 +2100,26 @@ export function AdVaultApp({ initialStatus }: AdVaultAppProps) {
               brand={selectedShop}
               ads={ads}
               boards={boards}
-              onBack={() =>
-                navigateWithSkeleton(() => {
-                  setSelectedShopId(null);
-                })
-              }
+              onBack={closeShopAnalytics}
               onOpenAd={(ad) => setActiveAdId(ad.id)}
               onToggleBoard={handleToggleBoard}
               onToggleBrandFolder={handleToggleBrandFolder}
               onUpdateBrand={handleUpdateBrand}
+              onShareBrand={(b) => setShareTarget({ brand: b })}
             />
           )}
 
-          {view === "shops" && !selectedShop && (
-            <ShopsTableView
-              brands={brands}
-              ads={ads}
-              boards={boards}
-              onOpenShop={openShopAnalytics}
-              onAddBrand={handleAddBrandWithAds}
-              onToggleBrandFolder={handleToggleBrandFolder}
-            />
+          {view === "shops" && (
+            <div className={selectedShop ? "hidden" : undefined}>
+              <ShopsTableView
+                brands={brands}
+                ads={ads}
+                boards={boards}
+                onOpenShop={openShopAnalytics}
+                onAddBrand={handleAddBrandWithAds}
+                onToggleBrandFolder={handleToggleBrandFolder}
+              />
+            </div>
           )}
 
           {/* =================================================================
@@ -1745,18 +2143,10 @@ export function AdVaultApp({ initialStatus }: AdVaultAppProps) {
                     </span>
                   </div>
 
-                  {/* Centered Top Search Bar with Integrated AI Search Mode */}
-                  <div
-                    className={`flex w-full items-center gap-1.5 rounded-xl border bg-white py-1 pl-3 pr-1.5 transition-all ${
-                      aiSearchEnabled
-                        ? "border-[#0027eb]/35 shadow-[0_4px_16px_-4px_rgba(0,39,235,0.14)]"
-                        : "border-[#E6E9F0] shadow-[0_1px_3px_rgba(15,23,42,0.03)] focus-within:border-[#CBD5E1] focus-within:shadow-[0_4px_14px_-4px_rgba(15,23,42,0.08)]"
-                    }`}
-                  >
-                    {aiSearchEnabled && aiSearchLoading ? (
+                  {/* Centered Top Search Bar with Always-On AI + Semantic Search */}
+                  <div className="flex w-full items-center gap-2 rounded-xl border border-[#E6E9F0] bg-white px-3 py-1 shadow-[0_1px_3px_rgba(15,23,42,0.03)] transition-all focus-within:border-[#CBD5E1] focus-within:shadow-[0_4px_14px_-4px_rgba(15,23,42,0.08)]">
+                    {aiSearchLoading ? (
                       <Loader2 className="h-4 w-4 shrink-0 animate-spin text-[#0027eb]" />
-                    ) : aiSearchEnabled ? (
-                      <Sparkles className="h-4 w-4 shrink-0 text-[#0027eb]" />
                     ) : (
                       <Search className="h-4 w-4 shrink-0 text-[#94A3B8]" />
                     )}
@@ -1767,25 +2157,20 @@ export function AdVaultApp({ initialStatus }: AdVaultAppProps) {
                       onChange={(e) => {
                         const val = e.target.value;
                         setSearch(val);
-                        if (!val.trim()) {
+                        if (val.trim().length < 2) {
                           aiSearchAbortRef.current?.abort();
                           setAiSearchLoading(false);
-                          setAiSearchError(null);
                           setAiSearchResult(null);
                         }
-                        setVisibleLimit(24);
+                        setVisibleLimit(48);
                       }}
                       onKeyDown={(e) => {
-                        if (e.key === "Enter" && aiSearchEnabled) {
+                        if (e.key === "Enter" && search.trim().length >= 2) {
                           e.preventDefault();
                           void runAiSearch(search);
                         }
                       }}
-                      placeholder={
-                        aiSearchEnabled
-                          ? "AI Search: fx UGC video med curiosity hook mod rygsmerter..."
-                          : "Search brands or keywords..."
-                      }
+                      placeholder="Søg efter hvad der sker i videoen, format eller brand (fx claymation, UGC, pixar)..."
                       className="min-w-0 flex-1 bg-transparent py-1 text-[16px] text-[#0F172A] outline-none placeholder:text-[#94A3B8] sm:text-[13px]"
                     />
                     {search && (
@@ -1793,10 +2178,11 @@ export function AdVaultApp({ initialStatus }: AdVaultAppProps) {
                         type="button"
                         data-no-glass="true"
                         onClick={() => {
+                          aiSearchAbortRef.current?.abort();
                           setSearch("");
                           setAiSearchResult(null);
-                          setAiSearchError(null);
-                          setVisibleLimit(24);
+                          setAiSearchLoading(false);
+                          setVisibleLimit(48);
                         }}
                         aria-label="Clear search"
                         className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[#94A3B8] transition-colors hover:bg-[#F1F5F9] hover:text-[#475569]"
@@ -1804,108 +2190,10 @@ export function AdVaultApp({ initialStatus }: AdVaultAppProps) {
                         <X className="h-3.5 w-3.5" />
                       </button>
                     )}
-                    <button
-                      type="button"
-                      data-no-glass="true"
-                      aria-pressed={aiSearchEnabled}
-                      onClick={() => {
-                        setAiSearchEnabled((prev) => {
-                          const next = !prev;
-                          if (!next) {
-                            aiSearchAbortRef.current?.abort();
-                            setAiSearchResult(null);
-                            setAiSearchError(null);
-                            setAiSearchLoading(false);
-                          }
-                          return next;
-                        });
-                        setVisibleLimit(48);
-                      }}
-                      className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg px-2.5 py-1.5 text-[11.5px] font-semibold transition-all ${
-                        aiSearchEnabled
-                          ? "adtrack-btn-primary text-white"
-                          : "bg-[#F3F5F9] text-[#475569] hover:bg-[#E8ECF4] hover:text-[#0F172A]"
-                      }`}
-                    >
-                      <Sparkles className="h-3 w-3 shrink-0" />
-                      <span>AI Search</span>
-                    </button>
                   </div>
 
                   <div className="hidden md:block" />
                 </div>
-
-                {/* Subtle 1-Line AI Search Status Strip */}
-                {aiSearchEnabled &&
-                  search.trim().length > 0 &&
-                  (aiSearchLoading || aiSearchResult || aiSearchError) && (
-                    <div className="mx-auto flex w-full max-w-[520px] items-center justify-between gap-2 rounded-xl border border-[#ECEFF5] bg-[#FAFBFD] px-3 py-1.5 text-[11.5px] text-[#475569]">
-                      <div className="flex min-w-0 items-center gap-2">
-                        {aiSearchLoading ? (
-                          <>
-                            <Loader2 className="h-3 w-3 shrink-0 animate-spin text-[#0027eb]" />
-                            <span className="truncate">
-                              AI Search søger efter &ldquo;{search.trim()}&rdquo;...
-                            </span>
-                          </>
-                        ) : aiSearchError ? (
-                          <span className="truncate text-[#BE123C]">
-                            {aiSearchError}
-                          </span>
-                        ) : aiSearchResult ? (
-                          <>
-                            <span
-                              className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-                                aiSearchResult.mode === "hybrid_vector"
-                                  ? "bg-[#0027eb]"
-                                  : "bg-[#64748B]"
-                              }`}
-                            />
-                            <span className="truncate">
-                              {aiSearchResult.mode === "hybrid_vector" ? (
-                                <>
-                                  <strong className="font-semibold text-[#0F172A]">
-                                    AI Search
-                                  </strong>{" "}
-                                  · {visibleAds.length} match (Hybrid Vector + FTS)
-                                </>
-                              ) : !aiSearchResult.configured ? (
-                                <>
-                                  <strong className="font-semibold text-[#0F172A]">
-                                    Smart Search
-                                  </strong>{" "}
-                                  · {visibleAds.length} match (tilføj GEMINI_API_KEY for vector embeddings)
-                                </>
-                              ) : (
-                                <>
-                                  <strong className="font-semibold text-[#0F172A]">
-                                    Smart Search
-                                  </strong>{" "}
-                                  · {visibleAds.length} match (FTS)
-                                </>
-                              )}
-                            </span>
-                          </>
-                        ) : null}
-                      </div>
-                      <button
-                        type="button"
-                        data-no-glass="true"
-                        onClick={() => {
-                          aiSearchAbortRef.current?.abort();
-                          setSearch("");
-                          setAiSearchEnabled(false);
-                          setAiSearchResult(null);
-                          setAiSearchError(null);
-                          setAiSearchLoading(false);
-                          setVisibleLimit(48);
-                        }}
-                        className="shrink-0 font-semibold text-[#0027eb] hover:underline"
-                      >
-                        Nulstil
-                      </button>
-                    </div>
-                  )}
               </div>
 
               {/* UNIFIED FILTER BAR — Exact same layout & bordered pill design as Shops */}
@@ -2337,6 +2625,112 @@ export function AdVaultApp({ initialStatus }: AdVaultAppProps) {
                           </div>
                         )}
 
+                        {/* Creative Format (AI Enrichment) */}
+                        <div>
+                          <p className="mb-1.5 text-[10.5px] font-semibold uppercase tracking-wider text-[#64748B]">
+                            Creative Format
+                          </p>
+                          <div className="flex flex-wrap gap-1.5 text-[11.5px] font-medium">
+                            {[
+                              "all",
+                              "UGC",
+                              "AI UGC",
+                              "AI Drama",
+                              "Claymation",
+                              "Pixar / 3D Animation",
+                              "Cartoon",
+                              "Realistic AI",
+                              "Founder Ad",
+                              "Offer Ad",
+                              "Product Demo",
+                              "Before & After",
+                              "Us vs Them",
+                            ].map((fmt) => (
+                              <button
+                                key={fmt}
+                                type="button"
+                                onClick={() => {
+                                  setCreativeFormatFilter(fmt);
+                                  setVisibleLimit(48);
+                                }}
+                                className={`rounded-lg border px-2.5 py-1 transition-colors ${
+                                  creativeFormatFilter === fmt
+                                    ? "border-[#0F172A] bg-[#0F172A] text-white"
+                                    : "border-[#E6E9F0] bg-white text-[#475569] hover:bg-[#F8FAFC]"
+                                }`}
+                              >
+                                {fmt === "all" ? "Alle" : fmt}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+
+                        {/* Funnel Stage (AI Enrichment) */}
+                        <div>
+                          <p className="mb-1.5 text-[10.5px] font-semibold uppercase tracking-wider text-[#64748B]">
+                            Funnel Stage
+                          </p>
+                          <div className="grid grid-cols-4 gap-1 rounded-xl bg-[#F3F4F6] p-1 text-[11.5px] font-medium">
+                            {(
+                              [
+                                { id: "all", label: "Alle" },
+                                { id: "TOF", label: "Top (TOF)" },
+                                { id: "MOF", label: "Mid (MOF)" },
+                                { id: "BOF", label: "Bot (BOF)" },
+                              ] as const
+                            ).map((opt) => (
+                              <button
+                                key={opt.id}
+                                type="button"
+                                onClick={() => {
+                                  setFunnelFilter(opt.id);
+                                  setVisibleLimit(48);
+                                }}
+                                className={`rounded-lg py-1 transition-all ${
+                                  funnelFilter === opt.id
+                                    ? "bg-white font-semibold text-[#0F172A] shadow-xs"
+                                    : "text-[#64748B] hover:text-[#0F172A]"
+                                }`}
+                              >
+                                {opt.label}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+
+                        {/* Awareness Level (AI Enrichment) */}
+                        <div>
+                          <p className="mb-1.5 text-[10.5px] font-semibold uppercase tracking-wider text-[#64748B]">
+                            Awareness Level
+                          </p>
+                          <div className="flex flex-wrap gap-1.5 text-[11.5px] font-medium">
+                            {[
+                              "all",
+                              "Unaware",
+                              "Problem Aware",
+                              "Solution Aware",
+                              "Product Aware",
+                              "Most Aware",
+                            ].map((lvl) => (
+                              <button
+                                key={lvl}
+                                type="button"
+                                onClick={() => {
+                                  setAwarenessFilter(lvl);
+                                  setVisibleLimit(48);
+                                }}
+                                className={`rounded-lg border px-2.5 py-1 transition-colors ${
+                                  awarenessFilter === lvl
+                                    ? "border-[#0F172A] bg-[#0F172A] text-white"
+                                    : "border-[#E6E9F0] bg-white text-[#475569] hover:bg-[#F8FAFC]"
+                                }`}
+                              >
+                                {lvl === "all" ? "Alle" : lvl}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+
                         {/* Scaled Ads Toggle */}
                         <div className="flex items-center justify-between rounded-xl border border-[#ECEFF5] bg-[#FAFBFD] px-3 py-2">
                           <div>
@@ -2372,6 +2766,9 @@ export function AdVaultApp({ initialStatus }: AdVaultAppProps) {
                             type="button"
                             onClick={() => {
                               setMediaFilter("all");
+                              setCreativeFormatFilter("all");
+                              setFunnelFilter("all");
+                              setAwarenessFilter("all");
                               setPlatformFilter("all");
                               setCountryFilter("all");
                               setGenderFilter("all");
@@ -2483,6 +2880,60 @@ export function AdVaultApp({ initialStatus }: AdVaultAppProps) {
               />
             </div>
           )}
+
+          {/* =================================================================
+              VIEW 4: MESSAGES (TEAM DM INBOX)
+             ================================================================= */}
+          {view === "messages" && (
+            <div className="animate-view-in">
+              <MessagesView
+                ads={dedupedAds}
+                brands={brands}
+                onOpenAd={handleOpenAd}
+                onOpenShop={openShopAnalytics}
+                onUnreadCountChange={setUnreadDmCount}
+                onToast={showToast}
+              />
+            </div>
+          )}
+
+          {/* =================================================================
+              VIEW 5: MOBILE PROFILE
+             ================================================================= */}
+          {view === "profile" && (
+            <MobileProfileView
+              likedCount={
+                ads.filter(
+                  (a) => a.is_favorite || a.board_ids.includes(LIKES_FOLDER_ID)
+                ).length
+              }
+              foldersCount={boards.length}
+              shopsCount={brands.length}
+              mcpConfigured={initialStatus.mcp}
+              onOpenLikes={() =>
+                navigateWithSkeleton(() => {
+                  setSelectedShopId(null);
+                  setSelectedFolderId(LIKES_FOLDER_ID);
+                  setView("folders");
+                })
+              }
+              onOpenFolders={() =>
+                navigateWithSkeleton(() => {
+                  setSelectedShopId(null);
+                  setSelectedFolderId(null);
+                  setView("folders");
+                })
+              }
+              onOpenShops={() =>
+                navigateWithSkeleton(() => {
+                  setSelectedShopId(null);
+                  setSelectedFolderId(null);
+                  setView("shops");
+                })
+              }
+              onOpenMcp={() => setMcpModalOpen(true)}
+            />
+          )}
             </>
           )}
         </main>
@@ -2490,45 +2941,50 @@ export function AdVaultApp({ initialStatus }: AdVaultAppProps) {
     </div>
 
       {/* =====================================================================
-          FLOATING iOS 26 LIQUID GLASS TAB BAR — SHOPS, EXPLORE, FOLDERS
+          INSTAGRAM-STYLE FLOATING BLUR MOBILE MENU BAR
          ===================================================================== */}
-      <div
-        className="flake-mobile-nav pointer-events-none fixed inset-x-0 bottom-0 z-40 flex justify-center px-4 pt-1 lg:hidden"
-        style={{
-          paddingBottom: "max(1.125rem, calc(env(safe-area-inset-bottom, 0px) * 0.72))",
+      <MobileBottomNav
+        activeView={view}
+        reelsOpen={reelsOpen}
+        unreadDmCount={unreadDmCount}
+        userAvatarUrl={navUser.avatarUrl}
+        userInitials={navUser.initials}
+        onSelect={(target: MobileNavTarget) => {
+          if (target === "reels") {
+            setReelsOpen(true);
+            return;
+          }
+          setReelsOpen(false);
+          navigateWithSkeleton(() => {
+            setView(target);
+            setSelectedShopId(null);
+            if (target !== "folders") setSelectedFolderId(null);
+            scrollWorkspaceToTop(true);
+          });
         }}
-      >
-        <GlassTabBar
-          aria-label="Hovednavigation"
-          value={view}
-          onValueChange={(next) => {
-            const target = next as ActiveView;
-            navigateWithSkeleton(() => {
-              setView(target);
-              setSelectedShopId(null);
-              if (target !== "folders") setSelectedFolderId(null);
-              scrollWorkspaceToTop(true);
-            });
+      />
+
+      {/* INSTAGRAM REELS / SHORTS VERTICAL AD PLAYER */}
+      {reelsOpen && (
+        <AdReelsView
+          ads={visibleAds.some(isReelEligibleAd) ? visibleAds : paidAds}
+          brands={brands}
+          boards={boards}
+          rankIndex={adRankIndex}
+          isPausedByModal={Boolean(activeAdId) || Boolean(shareTarget)}
+          onClose={() => setReelsOpen(false)}
+          onOpenAd={handleOpenAd}
+          onOpenBrand={(brandId) => {
+            setReelsOpen(false);
+            openShopAnalytics(brandId);
           }}
-          className="pointer-events-auto"
-        >
-          <GlassTabBarItem
-            value="shops"
-            icon={<Store strokeWidth={view === "shops" ? 2.25 : 1.85} />}
-            label="Shops"
-          />
-          <GlassTabBarItem
-            value="explore"
-            icon={<Radar strokeWidth={view === "explore" ? 2.25 : 1.85} />}
-            label="Ads"
-          />
-          <GlassTabBarItem
-            value="folders"
-            icon={<Folder strokeWidth={view === "folders" ? 2.25 : 1.85} />}
-            label="Folders"
-          />
-        </GlassTabBar>
-      </div>
+          onUpdateAd={handleUpdateAd}
+          onToggleFavorite={handleToggleFavorite}
+          onToggleBoard={handleToggleBoard}
+          onCreateBoard={handleCreateBoard}
+          onToast={showToast}
+        />
+      )}
 
       {/* AD DETAIL SHEET */}
       <AdDetailSheet
@@ -2548,6 +3004,17 @@ export function AdVaultApp({ initialStatus }: AdVaultAppProps) {
         onDeleteAd={handleDeleteAd}
         onToggleBoard={handleToggleBoard}
         onOpenBrand={openShopAnalytics}
+        onShareAd={(item) => setShareTarget({ ad: item })}
+      />
+
+      {/* DM SHARE SHEET (FROM AD INSPECT OR BRAND ANALYTICS) */}
+      <ShareToColleagueSheet
+        open={Boolean(shareTarget)}
+        ad={shareTarget?.ad}
+        brand={shareTarget?.brand}
+        theme="light"
+        onClose={() => setShareTarget(null)}
+        onSent={(name) => showToast(`Sendt til ${name}`)}
       />
 
       {/* MCP SERVER MODAL */}

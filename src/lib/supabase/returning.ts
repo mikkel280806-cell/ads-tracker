@@ -1,6 +1,7 @@
 import type { NextRequest, NextResponse } from "next/server";
 
 export const RETURNING_USER_COOKIE = "flake_returning";
+export const LOGGED_IN_COOKIE = "flake_logged_in";
 export const RETURNING_USER_MAX_AGE = 60 * 60 * 24 * 365; // 1 year
 
 /**
@@ -56,20 +57,21 @@ export function hasReturningUserCookie(request: NextRequest): boolean {
   return request.cookies.get(RETURNING_USER_COOKIE)?.value === "1";
 }
 
-/**
- * Stamps the non-HttpOnly `flake_returning=1` cookie onto a NextResponse so
- * both `app.tryflake.com` (Next.js proxy) and `tryflake.com` (Framer landing
- * page `<head>` snippet) immediately recognize returning Flake account holders.
- */
-export function setReturningUserCookie(
+export function hasLoggedInCookie(request: NextRequest): boolean {
+  return request.cookies.get(LOGGED_IN_COOKIE)?.value === "1";
+}
+
+function writeCrossSubdomainCookie(
   response: NextResponse,
-  request: NextRequest
+  request: NextRequest,
+  name: string,
+  value: string
 ): void {
   const hostname = extractHostnameFromRequest(request);
   const domain = resolveSharedCookieDomain(hostname);
   const secure = isHttpsRequest(request) || Boolean(domain);
 
-  response.cookies.set(RETURNING_USER_COOKIE, "1", {
+  response.cookies.set(name, value, {
     path: "/",
     maxAge: RETURNING_USER_MAX_AGE,
     sameSite: "lax",
@@ -79,11 +81,7 @@ export function setReturningUserCookie(
   });
 }
 
-/**
- * Browser-side helper to stamp `flake_returning=1` immediately upon client-side
- * login, sign-up, or hydrated authenticated session.
- */
-export function markReturningUserClient(): void {
+function writeClientCrossSubdomainCookie(name: string, value: string): void {
   if (typeof document === "undefined" || typeof window === "undefined") {
     return;
   }
@@ -92,7 +90,7 @@ export function markReturningUserClient(): void {
     const domain = resolveSharedCookieDomain(hostname);
     const isHttps = window.location.protocol === "https:";
     const parts = [
-      `${RETURNING_USER_COOKIE}=1`,
+      `${name}=${value}`,
       "Path=/",
       `Max-Age=${RETURNING_USER_MAX_AGE}`,
       "SameSite=Lax",
@@ -107,4 +105,49 @@ export function markReturningUserClient(): void {
   } catch {
     // Ignore cookie write errors in restricted contexts
   }
+}
+
+/**
+ * Stamps the non-HttpOnly `flake_returning=1` cookie onto a NextResponse so
+ * both `app.tryflake.com` (Next.js proxy) and `tryflake.com` (landing page)
+ * immediately recognize returning Flake account holders.
+ */
+export function setReturningUserCookie(
+  response: NextResponse,
+  request: NextRequest
+): void {
+  writeCrossSubdomainCookie(response, request, RETURNING_USER_COOKIE, "1");
+}
+
+/**
+ * Stamps or clears `flake_logged_in` ("1" when authenticated, "0" on explicit sign-out
+ * or expired session) across `.tryflake.com` so the lander can auto-redirect live sessions.
+ */
+export function setLoggedInCookie(
+  response: NextResponse,
+  request: NextRequest,
+  loggedIn: boolean
+): void {
+  writeCrossSubdomainCookie(
+    response,
+    request,
+    LOGGED_IN_COOKIE,
+    loggedIn ? "1" : "0"
+  );
+}
+
+/**
+ * Browser-side helper to stamp `flake_returning=1` immediately upon client-side
+ * login, sign-up, or hydrated authenticated session.
+ */
+export function markReturningUserClient(): void {
+  writeClientCrossSubdomainCookie(RETURNING_USER_COOKIE, "1");
+}
+
+export function markLoggedInClient(): void {
+  writeClientCrossSubdomainCookie(LOGGED_IN_COOKIE, "1");
+}
+
+export function clearLoggedInClient(): void {
+  writeClientCrossSubdomainCookie(LOGGED_IN_COOKIE, "0");
 }

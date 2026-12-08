@@ -257,9 +257,9 @@ button:not(:disabled) {
   cursor: pointer;
 }
 
-button[class*="border"][class*="rounded"]:not(.adtrack-btn-primary):not([class*="bg-[#0F172A]"]):not([data-slot="glass-tab-bar-item"]),
-a[class*="border"][class*="rounded"]:not(.adtrack-btn-primary):not([class*="bg-[#0F172A]"]),
-select[class*="border"][class*="rounded"] {
+button[class*="border"][class*="rounded"]:not(.adtrack-btn-primary):not([class*="bg-[#0F172A]"]):not([data-slot="glass-tab-bar-item"]):not([data-no-glass="true"]),
+a[class*="border"][class*="rounded"]:not(.adtrack-btn-primary):not([class*="bg-[#0F172A]"]):not([data-no-glass="true"]),
+select[class*="border"][class*="rounded"]:not([data-no-glass="true"]) {
   background-image: linear-gradient(
     180deg,
     rgba(255, 255, 255, 0.88) 0%,
@@ -278,9 +278,9 @@ select[class*="border"][class*="rounded"] {
     color 0.18s ease;
 }
 
-button[class*="border"][class*="rounded"]:not(.adtrack-btn-primary):not([class*="bg-[#0F172A]"]):not([data-slot="glass-tab-bar-item"]):hover:not(:disabled),
-a[class*="border"][class*="rounded"]:not(.adtrack-btn-primary):not([class*="bg-[#0F172A]"]):hover,
-select[class*="border"][class*="rounded"]:hover:not(:disabled) {
+button[class*="border"][class*="rounded"]:not(.adtrack-btn-primary):not([class*="bg-[#0F172A]"]):not([data-slot="glass-tab-bar-item"]):not([data-no-glass="true"]):hover:not(:disabled),
+a[class*="border"][class*="rounded"]:not(.adtrack-btn-primary):not([class*="bg-[#0F172A]"]):not([data-no-glass="true"]):hover,
+select[class*="border"][class*="rounded"]:not([data-no-glass="true"]):hover:not(:disabled) {
   box-shadow:
     inset 0 1.5px 0 rgba(255, 255, 255, 1),
     inset 0 -1px 0 rgba(15, 23, 42, 0.06),
@@ -288,14 +288,14 @@ select[class*="border"][class*="rounded"]:hover:not(:disabled) {
     0 1px 2px rgba(15, 23, 42, 0.06);
 }
 
-button[class*="border"][class*="rounded"]:not(.adtrack-btn-primary):not([data-slot="glass-tab-bar-item"]):active:not(:disabled),
-a[class*="border"][class*="rounded"]:not(.adtrack-btn-primary):active {
+button[class*="border"][class*="rounded"]:not(.adtrack-btn-primary):not([data-slot="glass-tab-bar-item"]):not([data-no-glass="true"]):active:not(:disabled),
+a[class*="border"][class*="rounded"]:not(.adtrack-btn-primary):not([data-no-glass="true"]):active {
   transform: scale(0.965);
 }
 
 /* Dark Obsidian Buttons (e.g. Open Shop Analytics, Apply) */
-button[class*="bg-[#0F172A]"][class*="rounded"]:not([data-slot="glass-tab-bar-item"]),
-a[class*="bg-[#0F172A]"][class*="rounded"] {
+button[class*="bg-[#0F172A]"][class*="rounded"]:not([data-slot="glass-tab-bar-item"]):not([data-no-glass="true"]),
+a[class*="bg-[#0F172A]"][class*="rounded"]:not([data-no-glass="true"]) {
   background-image: linear-gradient(
     180deg,
     rgba(255, 255, 255, 0.16) 0%,
@@ -312,8 +312,8 @@ a[class*="bg-[#0F172A]"][class*="rounded"] {
     box-shadow 0.22s ease;
 }
 
-button[class*="bg-[#0F172A]"][class*="rounded"]:not([data-slot="glass-tab-bar-item"]):hover:not(:disabled),
-a[class*="bg-[#0F172A]"][class*="rounded"]:hover {
+button[class*="bg-[#0F172A]"][class*="rounded"]:not([data-slot="glass-tab-bar-item"]):not([data-no-glass="true"]):hover:not(:disabled),
+a[class*="bg-[#0F172A]"][class*="rounded"]:not([data-no-glass="true"]):hover {
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.3),
     inset 0 -1px 0 rgba(0, 0, 0, 0.36),
@@ -321,15 +321,15 @@ a[class*="bg-[#0F172A]"][class*="rounded"]:hover {
     0 1px 3px rgba(15, 23, 42, 0.18);
 }
 
-button[class*="bg-[#0F172A]"][class*="rounded"]:not([data-slot="glass-tab-bar-item"]):active:not(:disabled),
-a[class*="bg-[#0F172A]"][class*="rounded"]:active {
+button[class*="bg-[#0F172A]"][class*="rounded"]:not([data-slot="glass-tab-bar-item"]):not([data-no-glass="true"]):active:not(:disabled),
+a[class*="bg-[#0F172A]"][class*="rounded"]:not([data-no-glass="true"]):active {
   transform: scale(0.965);
 }
 
 /* Segmented Active Pills & Frosted Light Pill Buttons (matching GlassTabBar active indicator) */
-button[class*="bg-white"][class*="shadow-xs"][class*="rounded"]:not([data-slot="glass-tab-bar-item"]),
-button[class*="rounded-full"][class*="bg-[#F1F5F9]"]:not([data-slot="glass-tab-bar-item"]),
-button[class*="rounded-lg"][class*="bg-[#F5F7FA]"]:not([data-slot="glass-tab-bar-item"]) {
+button[class*="bg-white"][class*="shadow-xs"][class*="rounded"]:not([data-slot="glass-tab-bar-item"]):not([data-no-glass="true"]),
+button[class*="rounded-full"][class*="bg-[#F1F5F9]"]:not([data-slot="glass-tab-bar-item"]):not([data-no-glass="true"]),
+button[class*="rounded-lg"][class*="bg-[#F5F7FA]"]:not([data-slot="glass-tab-bar-item"]):not([data-no-glass="true"]) {
   background-image: linear-gradient(
     180deg,
     rgba(255, 255, 255, 0.9) 0%,
@@ -348,9 +348,9 @@ button[class*="rounded-lg"][class*="bg-[#F5F7FA]"]:not([data-slot="glass-tab-bar
     color 0.18s ease;
 }
 
-button[class*="bg-white"][class*="shadow-xs"][class*="rounded"]:not([data-slot="glass-tab-bar-item"]):active:not(:disabled),
-button[class*="rounded-full"][class*="bg-[#F1F5F9]"]:not([data-slot="glass-tab-bar-item"]):active:not(:disabled),
-button[class*="rounded-lg"][class*="bg-[#F5F7FA]"]:not([data-slot="glass-tab-bar-item"]):active:not(:disabled) {
+button[class*="bg-white"][class*="shadow-xs"][class*="rounded"]:not([data-slot="glass-tab-bar-item"]):not([data-no-glass="true"]):active:not(:disabled),
+button[class*="rounded-full"][class*="bg-[#F1F5F9]"]:not([data-slot="glass-tab-bar-item"]):not([data-no-glass="true"]):active:not(:disabled),
+button[class*="rounded-lg"][class*="bg-[#F5F7FA]"]:not([data-slot="glass-tab-bar-item"]):not([data-no-glass="true"]):active:not(:disabled) {
   transform: scale(0.965);
 }
 

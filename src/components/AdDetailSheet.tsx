@@ -10,17 +10,22 @@ import {
   ChevronLeft,
   ChevronRight,
   Copy,
+  CornerDownRight,
   Download,
   ExternalLink,
   Eye,
   Film,
   Globe,
   Image as ImageIcon,
+  Info,
+  Languages,
   Layers,
   Link2,
   Loader2,
   MousePointerClick,
   Pencil,
+  Play,
+  Send,
   StickyNote,
   Trash2,
   Upload,
@@ -30,8 +35,9 @@ import {
 } from "lucide-react";
 import type { Ad, Board } from "@/lib/types";
 import type { AdRankingMeta } from "@/lib/ad-ranking";
+import { flattenFoldersForPicker } from "@/lib/folder-tree";
 import { getAdSpendDkk, summarizeAdAudience } from "@/lib/audience-insights";
-import { formatReach, getActiveDays } from "@/lib/url-parser";
+import { formatReach, getActiveDays, isVideoMediaUrl } from "@/lib/url-parser";
 import { preloadImage, preloadVideo } from "@/lib/media-preloader";
 import {
   FacebookColorIcon,
@@ -52,6 +58,7 @@ interface AdDetailSheetProps {
   onDeleteAd?: (adId: string) => void;
   onToggleBoard: (adId: string, boardId: string) => void;
   onOpenBrand?: (brandId: string) => void;
+  onShareAd?: (ad: Ad) => void;
 }
 
 function formatIsoDate(iso?: string): string {
@@ -72,6 +79,19 @@ function formatReadableDate(iso?: string): string {
   });
 }
 
+function formatAspectRatioLabel(width: number, height: number): string {
+  if (!width || !height) return "";
+  const r = width / height;
+  if (r >= 0.92 && r <= 1.08) return "1:1";
+  if (r >= 0.74 && r < 0.92) return "4:5";
+  if (r >= 0.5 && r < 0.64) return "9:16";
+  if (r >= 0.64 && r < 0.74) return "2:3";
+  if (r > 1.08 && r <= 1.28) return "5:4";
+  if (r > 1.28 && r <= 1.48) return "4:3";
+  if (r >= 1.62 && r <= 1.92) return "16:9";
+  return "";
+}
+
 export function AdDetailSheet({
   ad,
   rankMeta,
@@ -83,6 +103,7 @@ export function AdDetailSheet({
   onDeleteAd,
   onToggleBoard,
   onOpenBrand,
+  onShareAd,
 }: AdDetailSheetProps) {
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [copyExpanded, setCopyExpanded] = useState(false);
@@ -92,8 +113,36 @@ export function AdDetailSheet({
   const [failedVideoKey, setFailedVideoKey] = useState<string | null>(null);
   const [failedImgKey, setFailedImgKey] = useState<string | null>(null);
   const [failedFallbackKey, setFailedFallbackKey] = useState<string | null>(null);
+  const [failedLogoUrl, setFailedLogoUrl] = useState<string | null>(null);
   const [carouselIdx, setCarouselIdx] = useState(0);
+  const [versionIdx, setVersionIdx] = useState(0);
+  const [versionRatios, setVersionRatios] = useState<Record<number, string>>({});
+  const [versionInfoHovered, setVersionInfoHovered] = useState(false);
+  const [versionInfoPinned, setVersionInfoPinned] = useState(false);
+  const versionInfoBtnRef = useRef<HTMLButtonElement | null>(null);
+  const [loadingVersionsAdId, setLoadingVersionsAdId] = useState<string | null>(null);
+  const [versionsErrorByAdId, setVersionsErrorByAdId] = useState<
+    Record<string, string>
+  >({});
+  const autoFetchedVersionsRef = useRef<Set<string>>(new Set());
   const touchStartXRef = useRef<number | null>(null);
+  const [translatedByKey, setTranslatedByKey] = useState<
+    Record<
+      string,
+      {
+        transcript?: string;
+        primaryText?: string;
+        headline?: string;
+        description?: string;
+        target: string;
+      }
+    >
+  >({});
+  const [showTranslatedKey, setShowTranslatedKey] = useState<string | null>(null);
+  const [translatingKey, setTranslatingKey] = useState<string | null>(null);
+  const [translateErrorByKey, setTranslateErrorByKey] = useState<
+    Record<string, string>
+  >({});
 
   // Inline edit state for uploaded / imported organic media
   const [editingMedia, setEditingMedia] = useState(false);
@@ -110,13 +159,17 @@ export function AdDetailSheet({
   const thumbFileRef = useRef<HTMLInputElement | null>(null);
   const mediaFileRef = useRef<HTMLInputElement | null>(null);
 
-  // Reset inline edit & carousel slide state when switching ads
+  // Reset inline edit & carousel / version state when switching ads
   useEffect(() => {
     setEditingMedia(false);
     setConfirmDelete(false);
     setEditError(null);
     setUploadingAsset(null);
     setCarouselIdx(0);
+    setVersionIdx(0);
+    setVersionRatios({});
+    setVersionInfoHovered(false);
+    setVersionInfoPinned(false);
   }, [ad?.id]);
 
   const startEditMedia = () => {
@@ -258,6 +311,34 @@ export function AdDetailSheet({
     [ad, isOrganic, activeDays]
   );
 
+  const carouselSlides =
+    ad && Array.isArray(ad.carousel_cards) && ad.carousel_cards.length >= 2
+      ? ad.carousel_cards
+      : null;
+  const adVersions =
+    ad &&
+    !carouselSlides &&
+    Array.isArray(ad.ad_versions) &&
+    ad.ad_versions.length >= 2
+      ? ad.ad_versions
+      : null;
+  const safeSlideIdx = carouselSlides
+    ? Math.min(carouselIdx, carouselSlides.length - 1)
+    : 0;
+  const safeVersionIdx = adVersions
+    ? Math.min(versionIdx, adVersions.length - 1)
+    : 0;
+  const activeSlide = carouselSlides ? carouselSlides[safeSlideIdx] : null;
+  const activeVersion = adVersions ? adVersions[safeVersionIdx] : null;
+  const activeVariant = activeSlide || activeVersion;
+
+  const activeMediaUrl = activeVariant
+    ? activeVariant.media_url
+    : ad?.media_url || "";
+  const activeMediaType = activeVariant
+    ? activeVariant.media_type
+    : ad?.media_type || "image";
+
   // Stop any synced audio element when switching or closing video
   useEffect(() => {
     const audioEl = audioRef.current;
@@ -273,7 +354,8 @@ export function AdDetailSheet({
   useEffect(() => {
     if (!ad) return;
     const isVid =
-      ad.media_type === "video" && /\.(mp4|webm|mov)(\?|$)/i.test(ad.media_url);
+      activeMediaType === "video" &&
+      /\.(mp4|webm|mov)(\?|$)/i.test(activeMediaUrl);
     if (!isVid) return;
 
     let cancelled = false;
@@ -305,7 +387,125 @@ export function AdDetailSheet({
       cancelled = true;
       cancelAnimationFrame(raf);
     };
-  }, [ad]);
+  }, [ad, activeMediaType, activeMediaUrl]);
+
+  // Preload all creative versions when multi-version ad is open so switching is instant
+  useEffect(() => {
+    if (!adVersions) return;
+    for (const ver of adVersions) {
+      preloadImage(ver.thumbnail_url || ver.media_url);
+      if (ver.media_type === "video" && ver.media_url) {
+        preloadVideo(ver.media_url);
+      }
+    }
+  }, [adVersions]);
+
+  const fetchVersionsForAd = async (targetAd: Ad, force = false) => {
+    setLoadingVersionsAdId(targetAd.id);
+    setVersionsErrorByAdId((prev) => {
+      if (!prev[targetAd.id]) return prev;
+      const next = { ...prev };
+      delete next[targetAd.id];
+      return next;
+    });
+    try {
+      const res = await fetch("/api/ad-versions", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          adId: targetAd.id,
+          externalAdId: targetAd.external_ad_id,
+          ad: targetAd,
+          force,
+        }),
+      });
+      const data = await res.json();
+      if (data.ok) {
+        onUpdateAd(targetAd.id, {
+          ad_versions:
+            Array.isArray(data.versions) && data.versions.length >= 2
+              ? data.versions
+              : undefined,
+          ad_versions_checked: true,
+        });
+      } else {
+        setVersionsErrorByAdId((prev) => ({
+          ...prev,
+          [targetAd.id]: data.error || "Kunne ikke hente versioner.",
+        }));
+      }
+    } catch {
+      setVersionsErrorByAdId((prev) => ({
+        ...prev,
+        [targetAd.id]: "Netværksfejl ved hentning af versioner.",
+      }));
+    } finally {
+      setLoadingVersionsAdId((curr) => (curr === targetAd.id ? null : curr));
+    }
+  };
+
+  // Automatically fetch & archive multi-version creatives for un-cached DCO ads
+  useEffect(() => {
+    if (!ad || isOrganic || carouselSlides || adVersions) return;
+    if (ad.display_format !== "DCO" || ad.ad_versions_checked) return;
+    if (autoFetchedVersionsRef.current.has(ad.id)) return;
+
+    autoFetchedVersionsRef.current.add(ad.id);
+    let cancelled = false;
+
+    const run = async () => {
+      setLoadingVersionsAdId(ad.id);
+      setVersionsErrorByAdId((prev) => {
+        if (!prev[ad.id]) return prev;
+        const next = { ...prev };
+        delete next[ad.id];
+        return next;
+      });
+      try {
+        const res = await fetch("/api/ad-versions", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            adId: ad.id,
+            externalAdId: ad.external_ad_id,
+            ad,
+          }),
+        });
+        const data = await res.json();
+        if (cancelled) return;
+        if (data.ok) {
+          onUpdateAd(ad.id, {
+            ad_versions:
+              Array.isArray(data.versions) && data.versions.length >= 2
+                ? data.versions
+                : undefined,
+            ad_versions_checked: true,
+          });
+        } else {
+          setVersionsErrorByAdId((prev) => ({
+            ...prev,
+            [ad.id]: data.error || "Kunne ikke hente versioner.",
+          }));
+        }
+      } catch {
+        if (!cancelled) {
+          setVersionsErrorByAdId((prev) => ({
+            ...prev,
+            [ad.id]: "Netværksfejl ved hentning af versioner.",
+          }));
+        }
+      } finally {
+        if (!cancelled) {
+          setLoadingVersionsAdId((curr) => (curr === ad.id ? null : curr));
+        }
+      }
+    };
+
+    void run();
+    return () => {
+      cancelled = true;
+    };
+  }, [ad, adVersions, carouselSlides, isOrganic, onUpdateAd]);
 
   // Automatically transcribe video ads/organic videos via Deepgram when opened
   useEffect(() => {
@@ -410,36 +610,31 @@ export function AdDetailSheet({
   if (!ad) return null;
 
   const transcribeError = transcribeErrorByAdId[ad.id] || null;
+  const loadingVersions = loadingVersionsAdId === ad.id;
+  const versionsError = versionsErrorByAdId[ad.id] || null;
 
-  const carouselSlides =
-    Array.isArray(ad.carousel_cards) && ad.carousel_cards.length >= 2
-      ? ad.carousel_cards
-      : null;
-  const safeSlideIdx = carouselSlides
-    ? Math.min(carouselIdx, carouselSlides.length - 1)
-    : 0;
-  const activeSlide = carouselSlides ? carouselSlides[safeSlideIdx] : null;
-
-  const mediaKey = `${ad.id}:${safeSlideIdx}`;
+  const mediaKey = `${ad.id}:${safeSlideIdx}:${safeVersionIdx}`;
   const videoFailed = failedVideoKey === mediaKey;
   const imgFailed = failedImgKey === mediaKey;
   const fallbackFailed = failedFallbackKey === mediaKey;
 
-  const activeMediaUrl = activeSlide ? activeSlide.media_url : ad.media_url;
-  const activeMediaType = activeSlide ? activeSlide.media_type : ad.media_type;
+  const isRawVideoUrl = isVideoMediaUrl(activeMediaUrl);
+  const isVideoFile = !videoFailed && isRawVideoUrl;
 
-  const isRawVideoUrl = /\.(mp4|webm|mov)(\?|$)/i.test(activeMediaUrl);
-  const isVideoFile =
-    !videoFailed &&
-    activeMediaType === "video" &&
-    isRawVideoUrl;
-
-  const primaryThumb = activeSlide
-    ? activeSlide.thumbnail_url ||
-      (!isRawVideoUrl ? activeSlide.media_url : "") ||
-      ad.thumbnail_url ||
+  const primaryThumb = activeVariant
+    ? (activeVariant.thumbnail_url && !isVideoMediaUrl(activeVariant.thumbnail_url)
+        ? activeVariant.thumbnail_url
+        : "") ||
+      (!isRawVideoUrl ? activeVariant.media_url : "") ||
+      (ad.thumbnail_url && !isVideoMediaUrl(ad.thumbnail_url)
+        ? ad.thumbnail_url
+        : "") ||
       ""
-    : ad.thumbnail_url || (!isRawVideoUrl ? ad.media_url : "") || "";
+    : (ad.thumbnail_url && !isVideoMediaUrl(ad.thumbnail_url)
+        ? ad.thumbnail_url
+        : "") ||
+      (!isRawVideoUrl ? ad.media_url : "") ||
+      "";
 
   const displayImage = fallbackFailed
     ? ""
@@ -450,11 +645,14 @@ export function AdDetailSheet({
       : primaryThumb || ad.fallback_image_url || "";
 
   const downloadUrl = isVideoFile ? activeMediaUrl : displayImage;
-  const activeLandingUrl = activeSlide?.landing_page_url || ad.landing_page_url;
-  const activeHeadline = activeSlide?.headline || ad.headline || ad.brand_name;
+  const activeLandingUrl =
+    activeVariant?.landing_page_url || ad.landing_page_url;
+  const activePrimaryText = activeVariant?.body || ad.primary_text;
+  const activeHeadline =
+    activeVariant?.headline || ad.headline || ad.brand_name;
   const activeLinkDescription =
-    activeSlide?.link_description || ad.link_description;
-  const activeCtaText = activeSlide?.cta_text || ad.cta_text || "Learn more";
+    activeVariant?.link_description || ad.link_description;
+  const activeCtaText = activeVariant?.cta_text || ad.cta_text || "Learn more";
 
   const domain = activeLandingUrl
     ? activeLandingUrl.replace(/^https?:\/\/(www\.)?/, "").replace(/\/.*$/, "")
@@ -467,16 +665,25 @@ export function AdDetailSheet({
     );
   };
 
+  const stepVersion = (delta: number) => {
+    if (!adVersions) return;
+    setVersionIdx(
+      (prev) => (prev + delta + adVersions.length) % adVersions.length
+    );
+  };
+
   const savedFoldersCount = ad.board_ids.length;
   const formatLabel = carouselSlides
     ? `Carousel (${carouselSlides.length})`
-    : ad.display_format === "VIDEO" || ad.media_type === "video"
-      ? "Video"
-      : ad.display_format === "CAROUSEL" || ad.media_type === "carousel"
-        ? "Carousel"
-        : ad.display_format === "DCO"
-          ? "DCO"
-          : "Image";
+    : adVersions
+      ? `DCO · ${adVersions.length} versioner`
+      : ad.display_format === "VIDEO" || ad.media_type === "video"
+        ? "Video"
+        : ad.display_format === "CAROUSEL" || ad.media_type === "carousel"
+          ? "Carousel"
+          : ad.display_format === "DCO"
+            ? "DCO"
+            : "Image";
 
   const copyText = async (key: string, text: string) => {
     try {
@@ -485,6 +692,97 @@ export function AdDetailSheet({
       setTimeout(() => setCopiedKey(null), 1800);
     } catch {
       // ignore
+    }
+  };
+
+  const handleTranslateCopy = async (params: {
+    key: string;
+    transcript: string;
+    primaryText: string;
+    headline: string;
+    description: string;
+  }) => {
+    const { key, transcript, primaryText, headline, description } = params;
+    if (showTranslatedKey === key) {
+      setShowTranslatedKey(null);
+      return;
+    }
+    if (translatedByKey[key]) {
+      setShowTranslatedKey(key);
+      return;
+    }
+
+    const fields: Array<{
+      field: "transcript" | "primaryText" | "headline" | "description";
+      text: string;
+    }> = [];
+    if (transcript.trim()) fields.push({ field: "transcript", text: transcript });
+    if (primaryText.trim()) fields.push({ field: "primaryText", text: primaryText });
+    if (headline.trim()) fields.push({ field: "headline", text: headline });
+    if (description.trim()) fields.push({ field: "description", text: description });
+    if (fields.length === 0 || translatingKey === key) return;
+
+    setTranslatingKey(key);
+    setTranslateErrorByKey((prev) => {
+      if (!prev[key]) return prev;
+      const copy = { ...prev };
+      delete copy[key];
+      return copy;
+    });
+
+    let targetLang = "en";
+    try {
+      const stored = localStorage.getItem("flake_profile_language");
+      if (stored === "en") targetLang = stored;
+    } catch {
+      // ignore storage errors
+    }
+
+    try {
+      const res = await fetch("/api/translate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          texts: fields.map((f) => f.text),
+          target: targetLang,
+        }),
+      });
+      const data = (await res.json().catch(() => null)) as {
+        ok?: boolean;
+        target?: string;
+        translations?: string[];
+        error?: string;
+      } | null;
+
+      if (!res.ok || !data?.ok || !Array.isArray(data.translations)) {
+        setTranslateErrorByKey((prev) => ({
+          ...prev,
+          [key]: data?.error || "Kunne ikke oversætte copy lige nu.",
+        }));
+        return;
+      }
+
+      const mapped: {
+        transcript?: string;
+        primaryText?: string;
+        headline?: string;
+        description?: string;
+        target: string;
+      } = { target: data.target || targetLang };
+
+      fields.forEach((item, idx) => {
+        mapped[item.field] = data.translations?.[idx] ?? item.text;
+      });
+
+      setTranslatedByKey((prev) => ({ ...prev, [key]: mapped }));
+      setShowTranslatedKey(key);
+    } catch {
+      setTranslateErrorByKey((prev) => ({
+        ...prev,
+        [key]: "Netværksfejl ved oversættelse.",
+      }));
+    } finally {
+      setTranslatingKey((prev) => (prev === key ? null : prev));
     }
   };
 
@@ -675,10 +973,10 @@ export function AdDetailSheet({
                 </button>
               )}
 
-              {ad.primary_text && (
+              {activePrimaryText && (
                 <button
                   type="button"
-                  onClick={() => copyText("copy_top", ad.primary_text)}
+                  onClick={() => copyText("copy_top", activePrimaryText)}
                   title="Kopiér annoncetekst"
                   className="flex h-8 w-8 items-center justify-center rounded-lg text-[#475569] transition-colors hover:bg-[#F3F5F9] hover:text-[#0F172A]"
                 >
@@ -777,12 +1075,13 @@ export function AdDetailSheet({
                       }}
                       className="flex min-w-0 items-center gap-2.5 text-left"
                     >
-                      {ad.brand_logo_url ? (
+                      {ad.brand_logo_url && !ad.brand_logo_url.startsWith("data:,") && failedLogoUrl !== ad.brand_logo_url ? (
                         /* eslint-disable-next-line @next/next/no-img-element */
                         <img
                           src={ad.brand_logo_url}
                           alt={ad.brand_name}
-                          className="h-9 w-9 shrink-0 rounded-full border border-[#E6E9F0] bg-white object-contain p-0.5"
+                          onError={() => setFailedLogoUrl(ad.brand_logo_url || "")}
+                          className="h-9 w-9 shrink-0 rounded-full border border-[#E6E9F0] bg-white object-cover"
                         />
                       ) : (
                         <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[#0027eb] font-display text-xs font-bold text-white">
@@ -838,16 +1137,16 @@ export function AdDetailSheet({
                 )}
 
                 {/* Primary Ad Copy / Instagram Caption */}
-                {ad.primary_text && (
+                {activePrimaryText && (
                   <div className="mt-2.5">
                     <p
                       className={`whitespace-pre-wrap text-[12.5px] leading-[1.45] text-[#1E293B] ${
                         copyExpanded ? "" : "line-clamp-3"
                       }`}
                     >
-                      {ad.primary_text}
+                      {activePrimaryText}
                     </p>
-                    {ad.primary_text.length > 130 && (
+                    {activePrimaryText.length > 130 && (
                       <button
                         type="button"
                         onClick={() => setCopyExpanded((v) => !v)}
@@ -889,7 +1188,7 @@ export function AdDetailSheet({
                   <>
                     <video
                       ref={videoRef}
-                      key={`${ad.id}-${safeSlideIdx}-${activeMediaUrl}`}
+                      key={`${ad.id}-${safeSlideIdx}-${safeVersionIdx}-${activeMediaUrl}`}
                       src={activeMediaUrl}
                       poster={displayImage}
                       autoPlay
@@ -976,7 +1275,9 @@ export function AdDetailSheet({
                         Slå lyd til
                       </button>
                     )}
-                    {!carouselSlides && ad.audio_url && (
+                    {!carouselSlides &&
+                      (!activeVersion || safeVersionIdx === 0) &&
+                      ad.audio_url && (
                       <audio
                         ref={audioRef}
                         key={`${ad.id}-audio`}
@@ -1042,9 +1343,15 @@ export function AdDetailSheet({
                 <div className="no-scrollbar flex items-center gap-2 overflow-x-auto border-t border-[#ECEFF5] bg-white px-3 py-2">
                   {carouselSlides.map((slide, idx) => {
                     const active = idx === safeSlideIdx;
+                    const slideThumbSrc =
+                      slide.thumbnail_url && !isVideoMediaUrl(slide.thumbnail_url)
+                        ? slide.thumbnail_url
+                        : !isVideoMediaUrl(slide.media_url)
+                          ? slide.media_url
+                          : "";
                     return (
                       <button
-                        key={`${idx}-${slide.thumbnail_url}`}
+                        key={`${idx}-${slide.thumbnail_url || slide.media_url}`}
                         type="button"
                         data-no-glass="true"
                         onClick={() => {
@@ -1057,12 +1364,18 @@ export function AdDetailSheet({
                             : "border-transparent opacity-65 hover:opacity-100"
                         }`}
                       >
-                        {/* eslint-disable-next-line @next/next/no-img-element */}
-                        <img
-                          src={slide.thumbnail_url || slide.media_url}
-                          alt={`Slide ${idx + 1}`}
-                          className="h-full w-full bg-[#F3F5F9] object-cover"
-                        />
+                        {slideThumbSrc ? (
+                          /* eslint-disable-next-line @next/next/no-img-element */
+                          <img
+                            src={slideThumbSrc}
+                            alt={`Slide ${idx + 1}`}
+                            className="h-full w-full bg-[#F3F5F9] object-cover"
+                          />
+                        ) : (
+                          <span className="flex h-full w-full items-center justify-center bg-[#0F172A]">
+                            <Film className="h-4 w-4 text-white/80" />
+                          </span>
+                        )}
                         <span className="absolute bottom-0.5 right-0.5 rounded bg-black/65 px-1 font-mono-num text-[9px] font-bold text-white">
                           {idx + 1}
                         </span>
@@ -1103,6 +1416,213 @@ export function AdDetailSheet({
                   )}
                 </div>
               )}
+
+              {/* Multi-Version Strip (Meta Ad Library–style bottom thumbnails for DCO ads) */}
+              {!isOrganic && adVersions && (
+                <div className="border-t border-[#ECEFF5] bg-white px-3.5 py-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex min-w-0 items-center gap-1.5">
+                      <Layers className="h-3.5 w-3.5 shrink-0 text-[#64748B]" />
+                      <span className="truncate text-[12px] font-semibold text-[#0F172A]">
+                        Flere versioner
+                      </span>
+                      <button
+                        ref={versionInfoBtnRef}
+                        type="button"
+                        data-no-glass="true"
+                        aria-label="Om flere versioner"
+                        onMouseEnter={() => setVersionInfoHovered(true)}
+                        onMouseLeave={() => setVersionInfoHovered(false)}
+                        onClick={() => setVersionInfoPinned((v) => !v)}
+                        className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full transition-colors ${
+                          versionInfoHovered || versionInfoPinned
+                            ? "bg-[#EEF2FF] text-[#0027eb]"
+                            : "text-[#94A3B8] hover:bg-[#F1F5F9] hover:text-[#475569]"
+                        }`}
+                      >
+                        <Info className="h-3.5 w-3.5" />
+                      </button>
+                      <FlakePopover
+                        open={versionInfoHovered || versionInfoPinned}
+                        showBackdrop={versionInfoPinned}
+                        onOpenChange={(open) => {
+                          if (!open) {
+                            setVersionInfoHovered(false);
+                            setVersionInfoPinned(false);
+                          }
+                        }}
+                        anchorRef={versionInfoBtnRef}
+                        align="left"
+                        preferredPlacement="top"
+                        width={272}
+                      >
+                        <div className="p-3 text-left">
+                          <p className="font-display text-[12px] font-semibold text-[#0F172A]">
+                            Flere versioner (DCO)
+                          </p>
+                          <p className="mt-1 text-[11.5px] leading-relaxed text-[#475569]">
+                            Denne annonce kører med flere kreative formater eller tekstvarianter i Meta Ad Library — fx 1:1, 4:5 og 9:16. Klik på en miniature for at skifte version.
+                          </p>
+                        </div>
+                      </FlakePopover>
+                    </div>
+
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      <span className="font-mono-num text-[11.5px] font-medium text-[#64748B]">
+                        {safeVersionIdx + 1} af {adVersions.length}
+                      </span>
+                      <div className="flex items-center gap-0.5">
+                        <button
+                          type="button"
+                          data-no-glass="true"
+                          onClick={() => stepVersion(-1)}
+                          aria-label="Forrige version"
+                          className="flex h-6 w-6 items-center justify-center rounded-md text-[#64748B] transition-colors hover:bg-[#F1F5F9] hover:text-[#0F172A]"
+                        >
+                          <ChevronLeft className="h-3.5 w-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          data-no-glass="true"
+                          onClick={() => stepVersion(1)}
+                          aria-label="Næste version"
+                          className="flex h-6 w-6 items-center justify-center rounded-md text-[#64748B] transition-colors hover:bg-[#F1F5F9] hover:text-[#0F172A]"
+                        >
+                          <ChevronRight className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="no-scrollbar mt-2.5 flex items-start gap-2.5 overflow-x-auto px-0.5 pb-0.5 pt-0.5">
+                    {adVersions.map((ver, idx) => {
+                      const active = idx === safeVersionIdx;
+                      const ratioLabel = versionRatios[idx];
+                      const verThumbSrc =
+                        ver.thumbnail_url && !isVideoMediaUrl(ver.thumbnail_url)
+                          ? ver.thumbnail_url
+                          : !isVideoMediaUrl(ver.media_url)
+                            ? ver.media_url
+                            : "";
+                      return (
+                        <button
+                          key={`${idx}-${ver.thumbnail_url || ver.media_url}`}
+                          type="button"
+                          data-no-glass="true"
+                          onClick={() => setVersionIdx(idx)}
+                          aria-label={`Vis version ${idx + 1}${ratioLabel ? ` (${ratioLabel})` : ""}`}
+                          className="group flex shrink-0 flex-col items-center gap-1.5 focus:outline-none"
+                        >
+                          <span
+                            className={`block h-[62px] w-[62px] rounded-[11px] p-[2px] transition-colors duration-150 ${
+                              active
+                                ? "bg-[#0027eb]"
+                                : "bg-transparent group-hover:bg-[#CBD5E1]"
+                            }`}
+                          >
+                            <span className="relative block h-full w-full overflow-hidden rounded-[9px] bg-[#F1F5F9]">
+                              {verThumbSrc ? (
+                                /* eslint-disable-next-line @next/next/no-img-element */
+                                <img
+                                  src={verThumbSrc}
+                                  alt={`Version ${idx + 1}`}
+                                  onLoad={(e) => {
+                                    const img = e.currentTarget;
+                                    const label = formatAspectRatioLabel(
+                                      img.naturalWidth,
+                                      img.naturalHeight
+                                    );
+                                    if (label) {
+                                      setVersionRatios((prev) =>
+                                        prev[idx] === label
+                                          ? prev
+                                          : { ...prev, [idx]: label }
+                                      );
+                                    }
+                                  }}
+                                  className={`h-full w-full object-cover transition-all duration-200 ${
+                                    active
+                                      ? "opacity-100"
+                                      : "opacity-80 group-hover:scale-[1.03] group-hover:opacity-100"
+                                  }`}
+                                />
+                              ) : (
+                                <span className="flex h-full w-full items-center justify-center bg-[#0F172A]">
+                                  <Film className="h-4 w-4 text-white/80" />
+                                </span>
+                              )}
+                              {!active && (
+                                <span className="pointer-events-none absolute inset-0 rounded-[9px] ring-1 ring-inset ring-black/10" />
+                              )}
+                              {ver.media_type === "video" && (
+                                <span className="pointer-events-none absolute inset-0 flex items-center justify-center bg-black/15">
+                                  <span className="flex h-5 w-5 items-center justify-center rounded-full bg-black/60 text-white backdrop-blur-xs">
+                                    <Play className="ml-0.5 h-2.5 w-2.5 fill-current" />
+                                  </span>
+                                </span>
+                              )}
+                            </span>
+                          </span>
+                          <span
+                            className={`font-mono-num text-[10.5px] leading-none transition-colors ${
+                              active
+                                ? "font-semibold text-[#0027eb]"
+                                : "font-medium text-[#64748B] group-hover:text-[#0F172A]"
+                            }`}
+                          >
+                            {ratioLabel || `V${idx + 1}`}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {!isOrganic && !adVersions && loadingVersions && (
+                <div className="border-t border-[#ECEFF5] bg-white px-3.5 py-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5">
+                      <Layers className="h-3.5 w-3.5 text-[#64748B]" />
+                      <span className="text-[12px] font-semibold text-[#0F172A]">
+                        Flere versioner
+                      </span>
+                    </div>
+                    <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-[#64748B]">
+                      <Loader2 className="h-3 w-3 animate-spin" />
+                      Henter...
+                    </span>
+                  </div>
+                  <div className="mt-2.5 flex items-start gap-2.5 px-0.5">
+                    <div className="flex flex-col items-center gap-1.5">
+                      <div className="skeleton-shimmer h-[62px] w-[62px] rounded-[12px]" />
+                      <div className="skeleton-shimmer h-2.5 w-7 rounded" />
+                    </div>
+                    <div className="flex flex-col items-center gap-1.5">
+                      <div className="skeleton-shimmer h-[62px] w-[62px] rounded-[12px]" />
+                      <div className="skeleton-shimmer h-2.5 w-7 rounded" />
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {!isOrganic &&
+                !adVersions &&
+                !loadingVersions &&
+                versionsError && (
+                  <div className="flex items-center justify-between gap-2 border-t border-[#ECEFF5] bg-[#FAFBFD] px-3.5 py-2.5 text-[11.5px] text-[#64748B]">
+                    <span className="truncate">
+                      Flere versioner utilgængelig lige nu
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => void fetchVersionsForAd(ad, true)}
+                      className="shrink-0 font-semibold text-[#0027eb] hover:underline"
+                    >
+                      Prøv igen
+                    </button>
+                  </div>
+                )}
             </div>
           </div>
         </div>
@@ -1155,8 +1675,8 @@ export function AdDetailSheet({
                     : "border-transparent text-[#64748B] hover:text-[#0F172A]"
                 }`}
               >
-                <span className="sm:hidden">Script</span>
-                <span className="hidden sm:inline">Script / Transskript</span>
+                <span className="sm:hidden">Copy</span>
+                <span className="hidden sm:inline">Copy & Script</span>
               </button>
             </div>
 
@@ -1172,39 +1692,40 @@ export function AdDetailSheet({
 
           {/* Scrollable Right Inspector Content */}
           <div className="pb-safe space-y-4 p-4 lg:flex-1 lg:overflow-y-auto lg:p-5">
-            {/* Full-Width "Save to Folder" Button + Animated Clamped Popover */}
-            <div className="relative">
-              <button
-                ref={folderBtnRef}
-                type="button"
-                onClick={() => setFolderMenuOpen((v) => !v)}
-                className={`flex w-full items-center justify-between rounded-xl border px-3.5 py-2.5 text-[13px] font-semibold transition-colors ${
-                  savedFoldersCount > 0
-                    ? "border-[#0027eb]/25 bg-[#0027eb]/[0.08] text-[#0027eb] hover:bg-[#0027eb]/[0.12]"
-                    : "border-[#E6E9F0] bg-white text-[#0F172A] hover:bg-[#FAFBFD]"
-                }`}
-              >
-                <Bookmark
-                  className="h-4 w-4 shrink-0"
-                  fill={savedFoldersCount > 0 ? "currentColor" : "none"}
-                />
-                <span>
-                  {savedFoldersCount > 0
-                    ? `Saved in ${savedFoldersCount} folder${savedFoldersCount > 1 ? "s" : ""}`
-                    : "Save to Folder"}
-                </span>
-                <ChevronDown
-                  className={`h-4 w-4 shrink-0 transition-transform duration-150 ${
-                    folderMenuOpen ? "rotate-180" : ""
+            {/* Full-Width "Save to Folder" + DM "Send" Row */}
+            <div className="flex items-stretch gap-2">
+              <div className="relative min-w-0 flex-1">
+                <button
+                  ref={folderBtnRef}
+                  type="button"
+                  onClick={() => setFolderMenuOpen((v) => !v)}
+                  className={`flex w-full items-center justify-between rounded-xl border px-3.5 py-2.5 text-[13px] font-semibold transition-colors ${
+                    savedFoldersCount > 0
+                      ? "border-[#0027eb]/25 bg-[#0027eb]/[0.08] text-[#0027eb] hover:bg-[#0027eb]/[0.12]"
+                      : "border-[#E6E9F0] bg-white text-[#0F172A] hover:bg-[#FAFBFD]"
                   }`}
-                />
-              </button>
+                >
+                  <Bookmark
+                    className="h-4 w-4 shrink-0"
+                    fill={savedFoldersCount > 0 ? "currentColor" : "none"}
+                  />
+                  <span>
+                    {savedFoldersCount > 0
+                      ? `Saved in ${savedFoldersCount} folder${savedFoldersCount > 1 ? "s" : ""}`
+                      : "Save to Folder"}
+                  </span>
+                  <ChevronDown
+                    className={`h-4 w-4 shrink-0 transition-transform duration-150 ${
+                      folderMenuOpen ? "rotate-180" : ""
+                    }`}
+                  />
+                </button>
 
-              <FlakePopover
-                open={folderMenuOpen}
-                onOpenChange={setFolderMenuOpen}
-                anchorRef={folderBtnRef}
-                align="match"
+                <FlakePopover
+                  open={folderMenuOpen}
+                  onOpenChange={setFolderMenuOpen}
+                  anchorRef={folderBtnRef}
+                  align="match"
                 preferredPlacement="bottom"
                 maxHeight={260}
               >
@@ -1214,7 +1735,7 @@ export function AdDetailSheet({
                       Opret en folder i sidebaren for at gemme annoncer.
                     </p>
                   ) : (
-                    boards.map((board) => {
+                    flattenFoldersForPicker(boards).map(({ board, depth }) => {
                       const active = ad.board_ids.includes(board.id);
                       return (
                         <button
@@ -1222,13 +1743,17 @@ export function AdDetailSheet({
                           type="button"
                           data-no-glass="true"
                           onClick={() => onToggleBoard(ad.id, board.id)}
+                          style={depth > 0 ? { paddingLeft: `${12 + depth * 14}px` } : undefined}
                           className={`flex w-full items-center justify-between rounded-xl px-3 py-2.5 text-left text-xs transition-colors ${
                             active
                               ? "bg-[#0027eb]/[0.08] font-semibold text-[#0027eb] hover:bg-[#0027eb]/[0.12]"
                               : "font-medium text-[#0F172A] hover:bg-[#F5F7FA]"
                           }`}
                         >
-                          <span className="flex min-w-0 items-center gap-2">
+                          <span className="flex min-w-0 items-center gap-1.5">
+                            {depth > 0 && (
+                              <CornerDownRight className="h-3 w-3 shrink-0 text-[#94A3B8]" />
+                            )}
                             <span
                               className="h-2 w-2 shrink-0 rounded-full"
                               style={{ backgroundColor: board.accent_color }}
@@ -1242,6 +1767,19 @@ export function AdDetailSheet({
                   )}
                 </div>
               </FlakePopover>
+              </div>
+              {onShareAd && (
+                <button
+                  type="button"
+                  onClick={() => onShareAd(ad)}
+                  title="Send til kollega"
+                  aria-label="Send til kollega"
+                  className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-xl border border-[#E6E9F0] bg-white px-3.5 py-2.5 text-[13px] font-semibold text-[#0F172A] transition-colors hover:bg-[#FAFBFD]"
+                >
+                  <Send className="h-4 w-4" />
+                  <span className="hidden sm:inline">Send</span>
+                </button>
+              )}
             </div>
 
             {rightTab === "details" && (
@@ -1527,12 +2065,13 @@ export function AdDetailSheet({
                       }}
                       className="flex min-w-0 items-center gap-2 font-semibold text-[#0F172A] hover:underline"
                     >
-                      {ad.brand_logo_url ? (
+                      {ad.brand_logo_url && !ad.brand_logo_url.startsWith("data:,") && failedLogoUrl !== ad.brand_logo_url ? (
                         /* eslint-disable-next-line @next/next/no-img-element */
                         <img
                           src={ad.brand_logo_url}
                           alt=""
-                          className="h-5 w-5 shrink-0 rounded-full border border-[#E6E9F0] bg-white object-contain p-0.5"
+                          onError={() => setFailedLogoUrl(ad.brand_logo_url || "")}
+                          className="h-5 w-5 shrink-0 rounded-full border border-[#E6E9F0] bg-white object-cover"
                         />
                       ) : (
                         <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-[#0F172A] text-[9px] font-bold text-white">
@@ -1688,13 +2227,13 @@ export function AdDetailSheet({
                   )}
 
                   {/* CTA */}
-                  {ad.cta_text && (
+                  {activeCtaText && (
                     <div className="grid grid-cols-[118px_1fr] items-center gap-3 py-2.5">
                       <span className="text-[#64748B]">CTA</span>
                       <div>
                         <span className="inline-flex items-center gap-1.5 rounded-lg border border-[#E6E9F0] bg-[#FAFBFD] px-2.5 py-1 text-[11px] font-semibold uppercase tracking-wide text-[#0F172A]">
                           <MousePointerClick className="h-3 w-3 text-[#64748B]" />
-                          {ad.cta_text}
+                          {activeCtaText}
                         </span>
                       </div>
                     </div>
@@ -1703,30 +2242,35 @@ export function AdDetailSheet({
                   {/* Format */}
                   <div className="grid grid-cols-[118px_1fr] items-center gap-3 py-2.5">
                     <span className="text-[#64748B]">Format</span>
-                    <div>
+                    <div className="flex flex-wrap items-center gap-1.5">
                       <span className="inline-flex items-center gap-1.5 rounded-lg border border-[#E6E9F0] bg-[#FAFBFD] px-2.5 py-1 text-[11.5px] font-medium text-[#0F172A]">
-                        {ad.media_type === "video" ? (
+                        {activeMediaType === "video" ? (
                           <Film className="h-3 w-3 text-[#64748B]" />
                         ) : (
                           <ImageIcon className="h-3 w-3 text-[#64748B]" />
                         )}
                         {formatLabel}
                       </span>
+                      {adVersions && versionRatios[safeVersionIdx] && (
+                        <span className="rounded-md border border-[#E6E9F0] bg-white px-1.5 py-0.5 font-mono-num text-[11px] font-semibold text-[#334155]">
+                          {versionRatios[safeVersionIdx]}
+                        </span>
+                      )}
                     </div>
                   </div>
 
                   {/* Landing Page */}
-                  {ad.landing_page_url && (
+                  {activeLandingUrl && (
                     <div className="grid grid-cols-[118px_1fr] items-center gap-3 py-2.5">
                       <span className="text-[#64748B]">Landing Page</span>
                       <a
-                        href={ad.landing_page_url}
+                        href={activeLandingUrl}
                         target="_blank"
                         rel="noreferrer"
                         className="inline-flex min-w-0 items-center gap-1.5 truncate rounded-lg bg-[#F1F5F9] px-2.5 py-1.5 font-mono-num text-[11.5px] font-medium text-[#0F172A] transition-colors hover:bg-[#E2E8F0]"
                       >
                         <ExternalLink className="h-3 w-3 shrink-0 text-[#64748B]" />
-                        <span className="truncate">{ad.landing_page_url}</span>
+                        <span className="truncate">{activeLandingUrl}</span>
                       </a>
                     </div>
                   )}
@@ -1908,10 +2452,95 @@ export function AdDetailSheet({
               <AiAnalysisPanel key={ad.id} ad={ad} onUpdateAd={onUpdateAd} />
             )}
 
-            {rightTab === "script" && (
+            {rightTab === "script" && (() => {
+              const rawActiveHeadline = (activeVariant?.headline || ad.headline || "").trim();
+              const rawActiveDescription = (activeLinkDescription || "").trim();
+              const rawTranscript = (ad.ai_transcript || "").trim();
+              const copyVariantKey = `${ad.id}:${safeVersionIdx}:${safeSlideIdx}`;
+              const translatedEntry = translatedByKey[copyVariantKey];
+              const isShowingTranslation =
+                showTranslatedKey === copyVariantKey && Boolean(translatedEntry);
+              const isTranslating = translatingKey === copyVariantKey;
+              const translateError = translateErrorByKey[copyVariantKey];
+
+              const displayedTranscript =
+                isShowingTranslation && translatedEntry?.transcript
+                  ? translatedEntry.transcript
+                  : ad.ai_transcript || "";
+              const displayedPrimaryText =
+                isShowingTranslation && translatedEntry?.primaryText
+                  ? translatedEntry.primaryText
+                  : activePrimaryText;
+              const displayedHeadline =
+                isShowingTranslation && translatedEntry?.headline
+                  ? translatedEntry.headline
+                  : rawActiveHeadline;
+              const displayedDescription =
+                isShowingTranslation && translatedEntry?.description
+                  ? translatedEntry.description
+                  : rawActiveDescription;
+
+              const hasAnyCopy = Boolean(
+                activePrimaryText ||
+                  (!isOrganic && (rawActiveHeadline || rawActiveDescription))
+              );
+              const hasTranslatableContent = Boolean(
+                rawTranscript || hasAnyCopy
+              );
+
+              return (
               <div className="space-y-4">
+                {hasTranslatableContent && (
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-end gap-2">
+                      {isShowingTranslation && (
+                        <span className="text-[11px] font-medium text-[#0027eb]">
+                          Engelsk
+                        </span>
+                      )}
+                      <button
+                        type="button"
+                        data-no-glass="true"
+                        disabled={isTranslating}
+                        onClick={() =>
+                          void handleTranslateCopy({
+                            key: copyVariantKey,
+                            transcript: rawTranscript,
+                            primaryText: activePrimaryText,
+                            headline: isOrganic ? "" : rawActiveHeadline,
+                            description: isOrganic ? "" : rawActiveDescription,
+                          })
+                        }
+                        className={`inline-flex items-center gap-1.5 text-[12px] font-medium transition-colors disabled:opacity-60 ${
+                          isShowingTranslation
+                            ? "text-[#0027eb] hover:text-[#001fc2]"
+                            : "text-[#64748B] hover:text-[#0F172A]"
+                        }`}
+                      >
+                        {isTranslating ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <Languages className="h-3.5 w-3.5" />
+                        )}
+                        <span>
+                          {isTranslating
+                            ? "Oversætter..."
+                            : isShowingTranslation
+                              ? "Vis original"
+                              : "Oversæt copy"}
+                        </span>
+                      </button>
+                    </div>
+                    {translateError && (
+                      <p className="text-right text-[11px] font-medium text-[#e11d48]">
+                        {translateError}
+                      </p>
+                    )}
+                  </div>
+                )}
+
                 {/* Clean Raw Video Script (no hook analysis box) */}
-                {ad.media_type === "video" && (
+                {(isVideoFile || ad.media_type === "video") && (
                   <div className="rounded-2xl border border-[#ECEFF5] bg-white p-4">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex items-center gap-2">
@@ -1926,18 +2555,19 @@ export function AdDetailSheet({
                         ) : null}
                       </div>
 
-                      {ad.ai_transcript && (
+                      {displayedTranscript && (
                         <button
                           type="button"
+                          data-no-glass="true"
                           onClick={() =>
-                            copyText("transcript", ad.ai_transcript || "")
+                            copyText("transcript", displayedTranscript)
                           }
                           className="inline-flex items-center gap-1 rounded-lg border border-[#E2E6EF] bg-white px-2.5 py-1.5 text-[11.5px] font-medium text-[#475569] hover:text-[#0F172A]"
                         >
                           {copiedKey === "transcript" ? (
-                            <Check className="h-3.5 w-3.5 text-[#16A34A]" />
+                            <Check className="h-3.5 w-3.5 text-[#0F172A]" />
                           ) : (
-                            <Copy className="h-3.5 w-3.5" />
+                            <Copy className="h-3.5 w-3.5 text-[#64748B]" />
                           )}
                           Kopiér
                         </button>
@@ -1952,9 +2582,9 @@ export function AdDetailSheet({
                       </div>
                     )}
 
-                    {ad.ai_transcript ? (
+                    {displayedTranscript ? (
                       <p className="mt-3 whitespace-pre-wrap rounded-xl bg-[#FAFBFD] p-3 text-[12.5px] leading-relaxed text-[#334155]">
-                        {ad.ai_transcript}
+                        {displayedTranscript}
                       </p>
                     ) : !transcribing ? (
                       <p className="mt-2.5 text-xs text-[#94A3B8]">
@@ -1964,33 +2594,126 @@ export function AdDetailSheet({
                   </div>
                 )}
 
-                {/* Primary Ad Copy */}
-                {ad.primary_text && (
+                {/* Ad Copy: Primary Text + Headline + Description */}
+                {hasAnyCopy && (
                   <div className="rounded-2xl border border-[#ECEFF5] bg-white p-4">
-                    <div className="mb-2 flex items-center justify-between">
-                      <h3 className="font-display text-[13.5px] font-bold text-[#0F172A]">
-                        {isInstagram ? "Caption" : "Ad Copy"}
-                      </h3>
-                      <button
-                        type="button"
-                        onClick={() => copyText("copy_tab", ad.primary_text)}
-                        className="inline-flex items-center gap-1 text-xs font-medium text-[#64748B] hover:text-[#0027eb]"
-                      >
-                        {copiedKey === "copy_tab" ? (
-                          <>
-                            <Check className="h-3.5 w-3.5 text-[#16A34A]" />{" "}
-                            Kopieret
-                          </>
-                        ) : (
-                          <>
-                            <Copy className="h-3.5 w-3.5" /> Kopiér
-                          </>
-                        )}
-                      </button>
+                    <div className="mb-3 flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <h3 className="font-display text-[13.5px] font-bold text-[#0F172A]">
+                          {isInstagram ? "Caption" : "Ad Copy"}
+                        </h3>
+                        {adVersions &&
+                          adVersions.some(
+                            (v) =>
+                              v.body &&
+                              v.body.trim() !==
+                                (adVersions[0]?.body || ad.primary_text).trim()
+                          ) && (
+                            <span className="rounded-md bg-[#F1F5F9] px-1.5 py-0.5 font-mono-num text-[10.5px] font-semibold text-[#475569]">
+                              Version {safeVersionIdx + 1} af {adVersions.length}
+                            </span>
+                          )}
+                      </div>
                     </div>
-                    <p className="whitespace-pre-wrap text-[12.5px] leading-relaxed text-[#334155]">
-                      {ad.primary_text}
-                    </p>
+
+                    <div className="divide-y divide-[#F1F5F9]">
+                      {displayedPrimaryText && (
+                        <div className="py-2.5 first:pt-0 last:pb-0">
+                          <div className="mb-1.5 flex items-center justify-between gap-2">
+                            <span className="text-[11px] font-semibold uppercase tracking-wider text-[#64748B]">
+                              {isInstagram ? "Caption" : "Primary Text"}
+                            </span>
+                            <button
+                              type="button"
+                              data-no-glass="true"
+                              onClick={() => copyText("copy_tab", displayedPrimaryText)}
+                              className="inline-flex items-center gap-1 text-xs font-medium text-[#64748B] hover:text-[#0F172A]"
+                            >
+                              {copiedKey === "copy_tab" ? (
+                                <>
+                                  <Check className="h-3.5 w-3.5 text-[#0F172A]" />{" "}
+                                  Kopieret
+                                </>
+                              ) : (
+                                <>
+                                  <Copy className="h-3.5 w-3.5 text-[#64748B]" />{" "}
+                                  Kopiér
+                                </>
+                              )}
+                            </button>
+                          </div>
+                          <p className="whitespace-pre-wrap text-[12.5px] leading-relaxed text-[#334155]">
+                            {displayedPrimaryText}
+                          </p>
+                        </div>
+                      )}
+
+                      {!isOrganic && displayedHeadline && (
+                        <div className="py-2.5 first:pt-0 last:pb-0">
+                          <div className="mb-1.5 flex items-center justify-between gap-2">
+                            <span className="text-[11px] font-semibold uppercase tracking-wider text-[#64748B]">
+                              Headline
+                            </span>
+                            <button
+                              type="button"
+                              data-no-glass="true"
+                              onClick={() =>
+                                copyText("headline_tab", displayedHeadline)
+                              }
+                              className="inline-flex items-center gap-1 text-xs font-medium text-[#64748B] hover:text-[#0F172A]"
+                            >
+                              {copiedKey === "headline_tab" ? (
+                                <>
+                                  <Check className="h-3.5 w-3.5 text-[#0F172A]" />{" "}
+                                  Kopieret
+                                </>
+                              ) : (
+                                <>
+                                  <Copy className="h-3.5 w-3.5 text-[#64748B]" />{" "}
+                                  Kopiér
+                                </>
+                              )}
+                            </button>
+                          </div>
+                          <p className="whitespace-pre-wrap text-[13px] font-semibold leading-snug text-[#0F172A]">
+                            {displayedHeadline}
+                          </p>
+                        </div>
+                      )}
+
+                      {!isOrganic && displayedDescription && (
+                        <div className="py-2.5 first:pt-0 last:pb-0">
+                          <div className="mb-1.5 flex items-center justify-between gap-2">
+                            <span className="text-[11px] font-semibold uppercase tracking-wider text-[#64748B]">
+                              Description
+                            </span>
+                            <button
+                              type="button"
+                              data-no-glass="true"
+                              onClick={() =>
+                                copyText("description_tab", displayedDescription)
+                              }
+                              className="inline-flex items-center gap-1 text-xs font-medium text-[#64748B] hover:text-[#0F172A]"
+                            >
+                              {copiedKey === "description_tab" ? (
+                                <>
+                                  <Check className="h-3.5 w-3.5 text-[#0F172A]" />{" "}
+                                  Kopieret
+                                </>
+                              ) : (
+                                <>
+                                  <Copy className="h-3.5 w-3.5 text-[#64748B]" />{" "}
+                                  Kopiér
+                                </>
+                              )}
+                            </button>
+                          </div>
+                          <p className="whitespace-pre-wrap text-[12.5px] leading-relaxed text-[#475569]">
+                            {displayedDescription}
+                          </p>
+                        </div>
+                      )}
+                    </div>
                   </div>
                 )}
 
@@ -2011,7 +2734,8 @@ export function AdDetailSheet({
                   />
                 </div>
               </div>
-            )}
+              );
+            })()}
           </div>
         </div>
         </div>

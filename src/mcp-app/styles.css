@@ -1,20 +1,31 @@
 :root {
-  --flk-text: var(--color-text-primary, #111318);
-  --flk-text-sub: var(--color-text-secondary, #71717a);
-  --flk-surface: var(--color-background-secondary, rgba(15, 23, 42, 0.035));
-  --flk-surface-hover: var(--color-background-tertiary, rgba(15, 23, 42, 0.065));
-  --flk-card-bg: var(--color-background-primary, #ffffff);
-  --flk-border: var(--color-border-primary, rgba(15, 23, 42, 0.095));
-  --flk-border-strong: var(--color-border-secondary, rgba(15, 23, 42, 0.18));
-  --flk-delta-bg: rgba(15, 23, 42, 0.065);
-  --flk-delta-text: #3f3f46;
-  --flk-emerald: #10b981;
+  --flk-text: #0f172a;
+  --flk-text-sub: #64748b;
+  --flk-text-muted: #94a3b8;
+  --flk-card-bg: #ffffff;
+  --flk-card-bg-subtle: #f8fafc;
+  --flk-card-border: #e6e9f0;
+  --flk-card-border-hover: #d3dbe8;
+  --flk-card-shadow:
+    0 1px 2px rgba(15, 23, 42, 0.04),
+    0 4px 14px -2px rgba(15, 23, 42, 0.045);
+  --flk-card-shadow-hover:
+    0 10px 26px -6px rgba(0, 39, 235, 0.09),
+    0 4px 10px -2px rgba(15, 23, 42, 0.05);
+  --flk-card-inset: inset 0 1px 0 rgba(255, 255, 255, 0.92);
+  --flk-surface: #f4f6fa;
+  --flk-surface-hover: #eaeef5;
+  --flk-border: rgba(15, 23, 42, 0.08);
   --flk-cobalt: #0027eb;
   --flk-cobalt-hover: #001fc2;
   --flk-cobalt-text: #0027eb;
   --flk-cobalt-soft: rgba(0, 39, 235, 0.08);
-  --flk-bezel-bg: #16161a;
-  --flk-bezel-pad: 2.5px;
+  --flk-emerald: #10b981;
+  --flk-emerald-text: #15803d;
+  --flk-emerald-soft: rgba(22, 163, 74, 0.1);
+  --flk-rose: #f43f5e;
+  --flk-rose-text: #e11d48;
+  --flk-rose-soft: rgba(225, 29, 72, 0.1);
   --flk-media-bg: #0e1015;
   --flk-font: var(
     --font-sans,
@@ -29,38 +40,60 @@
 
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
-    --flk-text: var(--color-text-primary, #f4f4f5);
-    --flk-text-sub: var(--color-text-secondary, #a1a1aa);
-    --flk-surface: var(--color-background-secondary, rgba(255, 255, 255, 0.045));
-    --flk-surface-hover: var(--color-background-tertiary, rgba(255, 255, 255, 0.085));
-    --flk-card-bg: rgba(255, 255, 255, 0.045);
-    --flk-border: var(--color-border-primary, rgba(255, 255, 255, 0.1));
-    --flk-border-strong: var(--color-border-secondary, rgba(255, 255, 255, 0.2));
-    --flk-delta-bg: rgba(255, 255, 255, 0.09);
-    --flk-delta-text: #d4d4d8;
+    --flk-text: #f8fafc;
+    --flk-text-sub: #94a3b8;
+    --flk-text-muted: #64748b;
+    --flk-card-bg: #181b23;
+    --flk-card-bg-subtle: #1f232e;
+    --flk-card-border: rgba(255, 255, 255, 0.095);
+    --flk-card-border-hover: rgba(255, 255, 255, 0.18);
+    --flk-card-shadow:
+      0 2px 10px rgba(0, 0, 0, 0.34),
+      0 1px 2px rgba(0, 0, 0, 0.22);
+    --flk-card-shadow-hover:
+      0 10px 28px rgba(0, 0, 0, 0.46),
+      0 2px 6px rgba(0, 0, 0, 0.3);
+    --flk-card-inset: inset 0 1px 0 rgba(255, 255, 255, 0.065);
+    --flk-surface: rgba(255, 255, 255, 0.06);
+    --flk-surface-hover: rgba(255, 255, 255, 0.105);
+    --flk-border: rgba(255, 255, 255, 0.085);
+    --flk-cobalt-text: #7b9cff;
+    --flk-cobalt-soft: rgba(91, 124, 255, 0.16);
     --flk-emerald: #34d399;
-    --flk-cobalt-text: #7da0ff;
-    --flk-cobalt-soft: rgba(96, 140, 255, 0.14);
-    --flk-bezel-bg: rgba(255, 255, 255, 0.12);
-    --flk-bezel-pad: 1px;
+    --flk-emerald-text: #34d399;
+    --flk-emerald-soft: rgba(52, 211, 153, 0.14);
+    --flk-rose: #fb7185;
+    --flk-rose-text: #fb7185;
+    --flk-rose-soft: rgba(251, 113, 133, 0.14);
   }
 }
 
 [data-theme="dark"] {
-  --flk-text: var(--color-text-primary, #f4f4f5);
-  --flk-text-sub: var(--color-text-secondary, #a1a1aa);
-  --flk-surface: var(--color-background-secondary, rgba(255, 255, 255, 0.045));
-  --flk-surface-hover: var(--color-background-tertiary, rgba(255, 255, 255, 0.085));
-  --flk-card-bg: rgba(255, 255, 255, 0.045);
-  --flk-border: var(--color-border-primary, rgba(255, 255, 255, 0.1));
-  --flk-border-strong: var(--color-border-secondary, rgba(255, 255, 255, 0.2));
-  --flk-delta-bg: rgba(255, 255, 255, 0.09);
-  --flk-delta-text: #d4d4d8;
+  --flk-text: #f8fafc;
+  --flk-text-sub: #94a3b8;
+  --flk-text-muted: #64748b;
+  --flk-card-bg: #181b23;
+  --flk-card-bg-subtle: #1f232e;
+  --flk-card-border: rgba(255, 255, 255, 0.095);
+  --flk-card-border-hover: rgba(255, 255, 255, 0.18);
+  --flk-card-shadow:
+    0 2px 10px rgba(0, 0, 0, 0.34),
+    0 1px 2px rgba(0, 0, 0, 0.22);
+  --flk-card-shadow-hover:
+    0 10px 28px rgba(0, 0, 0, 0.46),
+    0 2px 6px rgba(0, 0, 0, 0.3);
+  --flk-card-inset: inset 0 1px 0 rgba(255, 255, 255, 0.065);
+  --flk-surface: rgba(255, 255, 255, 0.06);
+  --flk-surface-hover: rgba(255, 255, 255, 0.105);
+  --flk-border: rgba(255, 255, 255, 0.085);
+  --flk-cobalt-text: #7b9cff;
+  --flk-cobalt-soft: rgba(91, 124, 255, 0.16);
   --flk-emerald: #34d399;
-  --flk-cobalt-text: #7da0ff;
-  --flk-cobalt-soft: rgba(96, 140, 255, 0.14);
-  --flk-bezel-bg: rgba(255, 255, 255, 0.12);
-  --flk-bezel-pad: 1px;
+  --flk-emerald-text: #34d399;
+  --flk-emerald-soft: rgba(52, 211, 153, 0.14);
+  --flk-rose: #fb7185;
+  --flk-rose-text: #fb7185;
+  --flk-rose-soft: rgba(251, 113, 133, 0.14);
 }
 
 * {
@@ -77,6 +110,7 @@ body {
   font-size: 13px;
   line-height: 1.45;
   -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
 }
 
 button,
@@ -91,7 +125,7 @@ button {
   cursor: pointer;
 }
 
-/* Transparent root shell — zero outer chrome, zero tabs */
+/* Transparent root shell — zero outer chrome */
 .flk-shell {
   width: 100%;
   background: transparent;
@@ -99,7 +133,7 @@ button {
 }
 
 .flk-body {
-  padding: 14px 14px 20px;
+  padding: 12px 12px 20px;
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -131,65 +165,319 @@ button {
   align-self: flex-start;
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  padding: 3px 8px 3px 5px;
-  border: none;
-  border-radius: 6px;
-  background: transparent;
+  gap: 5px;
+  padding: 4px 10px 4px 7px;
+  border: 1px solid var(--flk-card-border);
+  border-radius: 999px;
+  background: var(--flk-card-bg);
+  box-shadow: var(--flk-card-inset);
   color: var(--flk-text-sub);
   font-size: 11.5px;
-  font-weight: 500;
-  transition: background 0.12s ease, color 0.12s ease;
+  font-weight: 550;
+  transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
 }
 
 .flk-back-btn:hover {
-  background: var(--flk-surface-hover);
+  background: var(--flk-card-bg-subtle);
+  border-color: var(--flk-card-border-hover);
   color: var(--flk-text);
-}
-
-/* Whisper-small single-line context header (Screenshots 1 & 2) */
-.flk-context-head {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-  font-size: 12.5px;
-  line-height: 1.3;
-  letter-spacing: -0.01em;
-}
-
-.flk-context-title {
-  font-weight: 600;
-  color: var(--flk-text);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.flk-context-sep {
-  color: var(--flk-text-sub);
-  opacity: 0.55;
-  flex-shrink: 0;
-}
-
-.flk-context-meta {
-  font-size: 12px;
-  font-weight: 450;
-  color: var(--flk-text-sub);
-  white-space: nowrap;
-  flex-shrink: 0;
-  font-variant-numeric: tabular-nums;
 }
 
 .flk-caption {
-  font-size: 11.5px;
+  font-size: 12px;
   color: var(--flk-text-sub);
   font-weight: 500;
   letter-spacing: -0.005em;
 }
 
 /* ============================================================
-   Simplified Flake Ad Cards (clean mobile-safe grid + 1/2/3 medals)
+   Core Flake Elevated Card Primitive
+   ============================================================ */
+.flk-card {
+  border-radius: 16px;
+  border: 1px solid var(--flk-card-border);
+  background: var(--flk-card-bg);
+  box-shadow: var(--flk-card-inset), var(--flk-card-shadow);
+  overflow: hidden;
+  transition:
+    transform 0.16s ease,
+    border-color 0.16s ease,
+    box-shadow 0.16s ease,
+    background 0.16s ease;
+}
+
+.flk-card-interactive {
+  text-align: left;
+}
+
+.flk-card-interactive:hover {
+  transform: translateY(-1px);
+  border-color: var(--flk-card-border-hover);
+  box-shadow: var(--flk-card-inset), var(--flk-card-shadow-hover);
+}
+
+.flk-card-pad {
+  padding: 13px 14px;
+}
+
+.flk-card-pad-sm {
+  padding: 11px 13px;
+}
+
+/* ============================================================
+   Avatars (24px sm / 32px md / 36px lg — crisp white logo backing)
+   ============================================================ */
+.flk-avatar {
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+  border: 1px solid var(--flk-card-border);
+  object-fit: contain;
+  background: #ffffff;
+  padding: 1px;
+  flex-shrink: 0;
+  display: block;
+}
+
+.flk-avatar-sm {
+  width: 24px;
+  height: 24px;
+}
+
+.flk-avatar-md {
+  width: 32px;
+  height: 32px;
+  padding: 2px;
+}
+
+.flk-avatar-lg {
+  width: 36px;
+  height: 36px;
+  padding: 2px;
+}
+
+.flk-avatar-round {
+  border-radius: 9999px;
+}
+
+.flk-avatar-fallback {
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: #ffffff;
+  flex-shrink: 0;
+}
+
+.flk-avatar-fallback.flk-avatar-sm {
+  width: 24px;
+  height: 24px;
+  font-size: 9.5px;
+}
+
+.flk-avatar-fallback.flk-avatar-md {
+  width: 32px;
+  height: 32px;
+  font-size: 11px;
+}
+
+.flk-avatar-fallback.flk-avatar-lg {
+  width: 36px;
+  height: 36px;
+  font-size: 12px;
+}
+
+.flk-avatar-fallback.flk-avatar-round {
+  border-radius: 9999px;
+}
+
+/* ============================================================
+   Image-4 Style Brand Chart Cards (Rail on mobile, 2/3-col Grid on desktop)
+   ============================================================ */
+.flk-brand-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.flk-brand-grid-1 {
+  grid-template-columns: minmax(0, 1fr);
+  max-width: 320px;
+}
+
+@media (max-width: 519px) {
+  .flk-brand-grid-rail {
+    display: flex;
+    overflow-x: auto;
+    scroll-snap-type: x mandatory;
+    -webkit-overflow-scrolling: touch;
+    gap: 10px;
+    padding: 2px 2px 8px;
+    margin: -2px -2px -8px;
+    scrollbar-width: none;
+  }
+
+  .flk-brand-grid-rail::-webkit-scrollbar {
+    display: none;
+  }
+
+  .flk-brand-grid-rail > .flk-brand-card {
+    flex: 0 0 242px;
+    scroll-snap-align: start;
+  }
+}
+
+@media (min-width: 520px) {
+  .flk-brand-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 11px;
+  }
+
+  .flk-brand-grid-1 {
+    grid-template-columns: minmax(0, 300px);
+  }
+}
+
+@media (min-width: 640px) {
+  .flk-brand-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 12px;
+  }
+
+  .flk-brand-grid-2 {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .flk-brand-grid-1 {
+    grid-template-columns: minmax(0, 300px);
+  }
+}
+
+.flk-brand-card {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  min-width: 0;
+  padding: 0;
+}
+
+.flk-brand-body {
+  padding: 14px 15px 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 13px;
+  flex: 1;
+}
+
+.flk-brand-head {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+}
+
+.flk-brand-title {
+  font-size: 13.5px;
+  font-weight: 650;
+  color: var(--flk-text);
+  letter-spacing: -0.015em;
+  line-height: 1.25;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.flk-brand-sub {
+  font-size: 11px;
+  color: var(--flk-text-sub);
+  line-height: 1.3;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.flk-brand-kpis {
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.85fr);
+  gap: 10px;
+  align-items: end;
+}
+
+.flk-brand-kpi {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  text-align: left;
+}
+
+.flk-brand-kpi-label {
+  font-size: 9.5px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.055em;
+  color: var(--flk-text-sub);
+  line-height: 1.2;
+}
+
+.flk-brand-kpi-val-row {
+  display: flex;
+  align-items: baseline;
+  gap: 5px;
+  margin-top: 3px;
+  min-width: 0;
+}
+
+.flk-brand-kpi-val {
+  font-size: 18px;
+  font-weight: 700;
+  letter-spacing: -0.025em;
+  font-variant-numeric: tabular-nums;
+  color: var(--flk-text);
+  line-height: 1.15;
+  white-space: nowrap;
+}
+
+.flk-brand-delta {
+  font-size: 10.5px;
+  font-weight: 650;
+  color: var(--flk-emerald-text);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.flk-brand-delta-neg {
+  font-size: 10.5px;
+  font-weight: 650;
+  color: var(--flk-rose-text);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.flk-brand-footnote {
+  font-size: 10.5px;
+  color: var(--flk-text-sub);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.flk-brand-chart-wrap {
+  padding: 2px 14px 12px;
+}
+
+.flk-spark-area {
+  display: block;
+  width: 100%;
+  overflow: visible;
+}
+
+/* ============================================================
+   Flake Ad Cards (iOS WebKit-safe 4:5 intrinsic frame + 1/2/3 medals)
    ============================================================ */
 .flk-ads-grid {
   display: grid;
@@ -211,18 +499,6 @@ button {
   flex-direction: column;
   width: 100%;
   min-width: 0;
-  border-radius: 14px;
-  border: 1px solid var(--flk-border);
-  background: var(--flk-card-bg);
-  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
-  overflow: hidden;
-  transition: transform 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease;
-}
-
-.flk-ad-card:hover {
-  transform: translateY(-1px);
-  border-color: var(--flk-border-strong);
-  box-shadow: 0 8px 20px rgba(15, 23, 42, 0.1);
 }
 
 .flk-ad-header {
@@ -230,7 +506,7 @@ button {
   align-items: center;
   justify-content: space-between;
   gap: 6px;
-  padding: 10px 9px 7px;
+  padding: 10px 10px 7px;
   min-width: 0;
 }
 
@@ -253,7 +529,7 @@ button {
 }
 
 .flk-ad-brand {
-  font-size: 12px;
+  font-size: 12.5px;
   font-weight: 600;
   line-height: 1.25;
   color: var(--flk-text);
@@ -263,7 +539,7 @@ button {
   min-width: 0;
 }
 
-/* Exact #1 Gold / #2 Silver / #3 Bronze medals from Flake AdCard */
+/* #1 Gold / #2 Silver / #3 Bronze medals from Flake AdCard */
 .flk-medal {
   position: absolute;
   left: -5px;
@@ -284,33 +560,42 @@ button {
 .flk-medal-1 {
   background: linear-gradient(to bottom, #fef08a, #eab308, #ca8a04);
   color: #5c3404;
-  box-shadow: 0 0 0 1.5px #854d0e, inset 0 1px 1px rgba(255, 255, 255, 0.85), 0 1px 2px rgba(133, 77, 14, 0.28);
+  box-shadow:
+    0 0 0 1.5px #854d0e,
+    inset 0 1px 1px rgba(255, 255, 255, 0.85),
+    0 1px 2px rgba(133, 77, 14, 0.28);
 }
 
 .flk-medal-2 {
   background: linear-gradient(to bottom, #ffffff, #cbd5e1, #94a3b8);
   color: #1e293b;
-  box-shadow: 0 0 0 1.5px #475569, inset 0 1px 1px rgba(255, 255, 255, 0.95), 0 1px 2px rgba(71, 85, 105, 0.24);
+  box-shadow:
+    0 0 0 1.5px #475569,
+    inset 0 1px 1px rgba(255, 255, 255, 0.95),
+    0 1px 2px rgba(71, 85, 105, 0.24);
 }
 
 .flk-medal-3 {
   background: linear-gradient(to bottom, #fde6ce, #d9823b, #a85319);
   color: #4a1d06;
-  box-shadow: 0 0 0 1.5px #6b2d0b, inset 0 1px 1px rgba(255, 255, 255, 0.65), 0 1px 2px rgba(107, 45, 11, 0.28);
+  box-shadow:
+    0 0 0 1.5px #6b2d0b,
+    inset 0 1px 1px rgba(255, 255, 255, 0.65),
+    0 1px 2px rgba(107, 45, 11, 0.28);
 }
 
 /* Crisp green-dot days running pill */
 .flk-days-pill {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 4.5px;
   flex-shrink: 0;
-  padding: 2px 6px;
-  border-radius: 6px;
-  border: 1px solid var(--flk-border);
-  background: var(--flk-surface);
+  padding: 2px 6.5px;
+  border-radius: 7px;
+  border: 1px solid var(--flk-card-border);
+  background: var(--flk-card-bg-subtle);
   font-size: 10.5px;
-  font-weight: 500;
+  font-weight: 550;
   line-height: 1.2;
   color: var(--flk-text-sub);
   font-variant-numeric: tabular-nums;
@@ -324,17 +609,21 @@ button {
   flex-shrink: 0;
 }
 
-.flk-ad-media-wrap {
-  padding: 0 7px 7px;
+.flk-days-dot-inactive {
+  background: #94a3b8;
 }
 
-/* iOS WebKit-safe 4:5 intrinsic box via padding-bottom (avoids grid aspect-ratio overlap) */
+.flk-ad-media-wrap {
+  padding: 0 8px 8px;
+}
+
+/* iOS WebKit-safe 4:5 intrinsic box via padding-bottom */
 .flk-ad-frame {
   position: relative;
   width: 100%;
   height: 0;
   padding-bottom: 125%;
-  border-radius: 10px;
+  border-radius: 11px;
   overflow: hidden;
   background: var(--flk-media-bg);
 }
@@ -402,8 +691,8 @@ button {
   width: 42px;
   height: 42px;
   border-radius: 9999px;
-  border: 1px solid rgba(255, 255, 255, 0.34);
-  background: rgba(18, 18, 22, 0.44);
+  border: 1px solid rgba(255, 255, 255, 0.36);
+  background: rgba(15, 18, 25, 0.46);
   backdrop-filter: blur(8px);
   -webkit-backdrop-filter: blur(8px);
   color: #ffffff;
@@ -415,106 +704,541 @@ button {
   transition: transform 0.14s ease, background 0.14s ease, border-color 0.14s ease;
 }
 
-.flk-ad-card:hover .flk-play-btn {
+.flk-ad-card:hover .flk-play-btn,
+.flk-play-btn:hover {
   transform: translate(-50%, -50%) scale(1.07);
-  background: rgba(18, 18, 22, 0.62);
-  border-color: rgba(255, 255, 255, 0.5);
+  background: rgba(15, 18, 25, 0.66);
+  border-color: rgba(255, 255, 255, 0.55);
 }
 
-/* Subtle 1-line bottom gradient micro-strip inside card (click -> details) */
-.flk-ad-micro {
+/* Frosted corner slide counter & carousel arrows */
+.flk-media-badge {
   position: absolute;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  z-index: 2;
-  border: none;
-  width: 100%;
-  padding: 18px 8px 6px;
-  background: linear-gradient(
-    to top,
-    rgba(0, 0, 0, 0.76) 0%,
-    rgba(0, 0, 0, 0.28) 55%,
-    rgba(0, 0, 0, 0) 100%
-  );
-  display: flex;
+  top: 8px;
+  right: 8px;
+  z-index: 3;
+  display: inline-flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 5px;
-  color: rgba(255, 255, 255, 0.92);
-  font-size: 10.5px;
-  font-weight: 500;
-  line-height: 1.25;
-  text-align: left;
-  opacity: 0.8;
-  transition: opacity 0.14s ease;
-}
-
-.flk-ad-card:hover .flk-ad-micro {
-  opacity: 1;
-}
-
-.flk-ad-micro-brand {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  min-width: 0;
-}
-
-.flk-ad-micro-days {
-  flex-shrink: 0;
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  background: rgba(15, 18, 25, 0.56);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  color: #ffffff;
+  font-size: 10px;
+  font-weight: 600;
   font-variant-numeric: tabular-nums;
-  color: rgba(255, 255, 255, 0.78);
+  pointer-events: none;
 }
 
-/* Subtle muted "Vis flere" text button */
+.flk-carousel-arrow {
+  position: absolute;
+  top: 50%;
+  z-index: 4;
+  transform: translateY(-50%);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 9999px;
+  border: 1px solid rgba(255, 255, 255, 0.3);
+  background: rgba(15, 18, 25, 0.52);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  color: #ffffff;
+  transition: background 0.14s ease, transform 0.14s ease;
+}
+
+.flk-carousel-arrow:hover {
+  background: rgba(15, 18, 25, 0.78);
+}
+
+.flk-carousel-arrow-left {
+  left: 8px;
+}
+
+.flk-carousel-arrow-right {
+  right: 8px;
+}
+
+/* Subtle "Vis flere" / pagination pills */
 .flk-more-wrap {
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 12px;
+  gap: 8px;
   padding-top: 2px;
 }
 
 .flk-more-btn {
-  border: none;
-  background: transparent;
-  padding: 4px 10px;
-  border-radius: 6px;
+  border: 1px solid var(--flk-card-border);
+  background: var(--flk-card-bg);
+  box-shadow: var(--flk-card-inset);
+  padding: 5px 13px;
+  border-radius: 999px;
   font-size: 11.5px;
-  font-weight: 500;
+  font-weight: 550;
   color: var(--flk-text-sub);
-  transition: color 0.12s ease, background 0.12s ease;
+  transition: color 0.14s ease, border-color 0.14s ease, background 0.14s ease;
 }
 
 .flk-more-btn:hover {
   color: var(--flk-text);
-  background: var(--flk-surface);
+  border-color: var(--flk-card-border-hover);
+  background: var(--flk-card-bg-subtle);
 }
 
 /* ============================================================
-   SCREENSHOT 1 — Konvert 2-Column Hook Cards
+   AdDetailView — Card-First Layout (Flake Ad Card + Info Cards)
+   ============================================================ */
+.flk-detail-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 10px;
+  align-items: start;
+}
+
+.flk-detail-ad-card {
+  width: 100%;
+  max-width: 340px;
+  margin: 0 auto;
+}
+
+@media (min-width: 560px) {
+  .flk-detail-grid {
+    grid-template-columns: 244px minmax(0, 1fr);
+    gap: 12px;
+  }
+
+  .flk-detail-ad-card {
+    max-width: none;
+    margin: 0;
+  }
+}
+
+.flk-detail-card-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px 10px;
+  border-top: 1px solid var(--flk-border);
+  flex-wrap: wrap;
+}
+
+.flk-detail-folder-drawer {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  padding: 8px 10px 10px;
+  border-top: 1px solid var(--flk-border);
+  background: var(--flk-card-bg-subtle);
+}
+
+.flk-detail-metrics-row {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(72px, 1fr));
+  gap: 10px;
+}
+
+/* Hierarchical folder picker inside AdDetailView */
+.flk-folder-tree-picker {
+  flex-direction: column;
+  flex-wrap: nowrap;
+  gap: 3px;
+  padding: 8px;
+}
+
+.flk-folder-tree-row {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 9px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--flk-text-sub);
+  text-align: left;
+  transition: background 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+}
+
+.flk-folder-tree-row:hover {
+  background: var(--flk-surface);
+  color: var(--flk-text);
+}
+
+.flk-folder-tree-row-active {
+  background: var(--flk-cobalt-soft);
+  color: var(--flk-cobalt-text);
+  font-weight: 600;
+}
+
+.flk-tree-elbow {
+  font-size: 10.5px;
+  color: var(--flk-text-muted);
+  line-height: 1;
+  flex-shrink: 0;
+}
+
+/* Clean 2x2 / 4-col key-value AI metadata strip */
+.flk-meta-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 12px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--flk-border);
+}
+
+@media (min-width: 480px) {
+  .flk-meta-grid {
+    grid-template-columns: repeat(auto-fit, minmax(86px, 1fr));
+  }
+}
+
+.flk-meta-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.flk-meta-val {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--flk-text);
+  line-height: 1.3;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.flk-prose-summary {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.58;
+  color: var(--flk-text);
+}
+
+.flk-takeaways {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 10px;
+  border-top: 1px solid var(--flk-border);
+}
+
+.flk-takeaways-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.flk-takeaway-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: 12.5px;
+  line-height: 1.48;
+  color: var(--flk-text-sub);
+}
+
+.flk-takeaway-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 9999px;
+  background: var(--flk-cobalt);
+  margin-top: 7px;
+  flex-shrink: 0;
+}
+
+/* Minimalist 3x2 psychological trigger bars */
+.flk-trigger-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 14px;
+  padding-top: 10px;
+  border-top: 1px solid var(--flk-border);
+}
+
+@media (min-width: 500px) {
+  .flk-trigger-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+.flk-trigger-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+.flk-trigger-label {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--flk-text-sub);
+}
+
+.flk-trigger-score {
+  font-size: 11px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  color: var(--flk-text);
+}
+
+.flk-trigger-track {
+  width: 100%;
+  height: 3px;
+  border-radius: 999px;
+  background: var(--flk-surface-hover);
+  overflow: hidden;
+}
+
+.flk-trigger-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--flk-cobalt);
+}
+
+/* Inset 0-3s hook box */
+.flk-hook-box {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--flk-border);
+  background: var(--flk-card-bg-subtle);
+}
+
+.flk-hook-box-text {
+  font-size: 13.5px;
+  font-weight: 550;
+  line-height: 1.48;
+  color: var(--flk-text);
+}
+
+/* Crisp readable script & ad copy paragraphs */
+.flk-prose {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  font-size: 13px;
+  line-height: 1.62;
+  color: var(--flk-text);
+  word-break: break-word;
+}
+
+.flk-prose p {
+  margin: 0;
+}
+
+.flk-prose-headline {
+  font-size: 13.5px;
+  font-weight: 650;
+  line-height: 1.4;
+  color: var(--flk-text);
+}
+
+.flk-text-collapse {
+  position: relative;
+  max-height: 185px;
+  overflow: hidden;
+}
+
+.flk-text-collapse::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 44px;
+  pointer-events: none;
+  background: linear-gradient(to bottom, transparent, var(--flk-card-bg));
+}
+
+.flk-text-toggle {
+  margin-top: 8px;
+  border: none;
+  background: transparent;
+  padding: 0;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--flk-cobalt-text);
+  transition: opacity 0.12s ease;
+}
+
+.flk-text-toggle:hover {
+  opacity: 0.8;
+}
+
+/* Segmented minimal pill switcher (Script | Annoncetekst) */
+.flk-seg {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  border-radius: 8px;
+  background: var(--flk-surface);
+  border: 1px solid var(--flk-border);
+  gap: 2px;
+}
+
+.flk-seg-btn {
+  border: none;
+  background: transparent;
+  padding: 3px 9px;
+  border-radius: 6px;
+  font-size: 11px;
+  font-weight: 550;
+  color: var(--flk-text-sub);
+  transition: background 0.14s ease, color 0.14s ease, box-shadow 0.14s ease;
+}
+
+.flk-seg-btn:hover {
+  color: var(--flk-text);
+}
+
+.flk-seg-btn-active {
+  background: var(--flk-card-bg);
+  color: var(--flk-text);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
+}
+
+/* Uncut clean line-clamp + expand toggle */
+.flk-script-text {
+  font-size: 12px;
+  line-height: 1.54;
+  white-space: pre-wrap;
+  word-break: break-word;
+  color: var(--flk-text-sub);
+}
+
+.flk-clamp-4 {
+  display: -webkit-box;
+  -webkit-line-clamp: 4;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.flk-clamp-5 {
+  display: -webkit-box;
+  -webkit-line-clamp: 5;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.flk-expand-btn {
+  align-self: flex-start;
+  margin-top: 6px;
+  border: 1px solid var(--flk-card-border);
+  background: var(--flk-card-bg-subtle);
+  padding: 2.5px 9px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--flk-text);
+  transition: background 0.14s ease, border-color 0.14s ease;
+}
+
+.flk-expand-btn:hover {
+  background: var(--flk-surface-hover);
+  border-color: var(--flk-card-border-hover);
+}
+
+/* ============================================================
+   Overview & Shop Hero Cards / KPI Grids
+   ============================================================ */
+.flk-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+@media (min-width: 540px) {
+  .flk-kpi-grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 10px;
+  }
+}
+
+.flk-kpi-card {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 11px 13px;
+  min-width: 0;
+}
+
+.flk-kpi-label {
+  font-size: 9.5px;
+  font-weight: 600;
+  color: var(--flk-text-sub);
+  text-transform: uppercase;
+  letter-spacing: 0.055em;
+  line-height: 1.2;
+}
+
+.flk-kpi-val {
+  font-size: 17px;
+  font-weight: 700;
+  letter-spacing: -0.025em;
+  font-variant-numeric: tabular-nums;
+  color: var(--flk-text);
+  line-height: 1.2;
+}
+
+.flk-kpi-sub {
+  font-size: 10.5px;
+  color: var(--flk-text-sub);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.flk-shop-hero {
+  display: flex;
+  flex-direction: column;
+}
+
+.flk-shop-hero-body {
+  padding: 14px 15px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.flk-shop-hero-kpis {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px 14px;
+}
+
+@media (min-width: 520px) {
+  .flk-shop-hero-kpis {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
+/* ============================================================
+   Hook Cards & List Cards (Funnels / Landing Pages)
    ============================================================ */
 .flk-hooks-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
-  gap: 8px;
+  gap: 10px;
 }
 
 .flk-hook-card {
   display: flex;
   flex-direction: column;
-  padding: 12px 13px;
-  border-radius: 12px;
-  border: 1px solid var(--flk-border);
-  background: var(--flk-card-bg);
-  text-align: left;
+  padding: 13px 14px;
   cursor: pointer;
-  transition: border-color 0.14s ease, background 0.14s ease;
-}
-
-.flk-hook-card:hover {
-  border-color: var(--flk-border-strong);
 }
 
 .flk-hook-top {
@@ -543,7 +1267,7 @@ button {
 }
 
 .flk-hook-date {
-  font-size: 11.5px;
+  font-size: 11px;
   color: var(--flk-text-sub);
   white-space: nowrap;
   flex-shrink: 0;
@@ -553,7 +1277,7 @@ button {
 .flk-hook-quote {
   font-size: 13px;
   font-weight: 450;
-  line-height: 1.46;
+  line-height: 1.48;
   color: var(--flk-text);
   letter-spacing: -0.008em;
   display: -webkit-box;
@@ -581,376 +1305,10 @@ button {
   white-space: nowrap;
 }
 
-/* ============================================================
-   SCREENSHOT 3 — Foreplay MCP Brand Velocity Table
-   ============================================================ */
-.flk-vel-table {
-  display: flex;
-  flex-direction: column;
+.flk-list-card {
+  padding: 4px 12px;
 }
 
-.flk-vel-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 2px 6px 7px;
-  font-size: 11.5px;
-  font-weight: 500;
-  color: var(--flk-text-sub);
-  border-bottom: 1px solid var(--flk-border);
-}
-
-.flk-vel-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  width: 100%;
-  padding: 7px 6px;
-  border: none;
-  border-radius: 8px;
-  background: transparent;
-  text-align: left;
-  transition: background 0.12s ease;
-}
-
-.flk-vel-row:hover {
-  background: var(--flk-surface);
-}
-
-.flk-vel-brand {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  min-width: 0;
-  flex: 1;
-}
-
-.flk-vel-name {
-  font-size: 13px;
-  font-weight: 500;
-  color: var(--flk-text);
-  letter-spacing: -0.01em;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.flk-vel-metrics {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-shrink: 0;
-}
-
-.flk-vel-count {
-  font-size: 13px;
-  font-weight: 500;
-  font-variant-numeric: tabular-nums;
-  min-width: 34px;
-  text-align: right;
-  color: var(--flk-text);
-}
-
-.flk-vel-delta {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  padding: 2px 6px;
-  border-radius: 5px;
-  background: var(--flk-delta-bg);
-  color: var(--flk-delta-text);
-  font-size: 11px;
-  font-weight: 500;
-  font-variant-numeric: tabular-nums;
-  min-width: 38px;
-}
-
-.flk-vel-delta-empty {
-  display: inline-block;
-  min-width: 38px;
-}
-
-.flk-spark-step {
-  color: var(--flk-text-sub);
-  opacity: 0.72;
-  display: block;
-  flex-shrink: 0;
-}
-
-/* ============================================================
-   SCREENSHOT 4 — 3-up Compact Brand Scaling Cards
-   ============================================================ */
-.flk-scale-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(172px, 1fr));
-  gap: 8px;
-}
-
-.flk-scale-card {
-  display: flex;
-  flex-direction: column;
-  border-radius: 12px;
-  border: 1px solid var(--flk-border);
-  background: var(--flk-card-bg);
-  overflow: hidden;
-  text-align: left;
-  padding: 0;
-  transition: border-color 0.14s ease, background 0.14s ease;
-}
-
-.flk-scale-card:hover {
-  border-color: var(--flk-border-strong);
-}
-
-.flk-scale-body {
-  padding: 12px 13px 6px;
-  display: flex;
-  flex-direction: column;
-  gap: 11px;
-  flex: 1;
-}
-
-.flk-scale-head {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-}
-
-.flk-scale-title {
-  font-size: 12.5px;
-  font-weight: 600;
-  color: var(--flk-text);
-  letter-spacing: -0.01em;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.flk-scale-sub {
-  font-size: 10.5px;
-  color: var(--flk-text-sub);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.flk-scale-kpis {
-  display: flex;
-  align-items: flex-end;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.flk-scale-kpi {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-}
-
-.flk-scale-kpi-label {
-  font-size: 9.5px;
-  font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
-  color: var(--flk-text-sub);
-  line-height: 1.2;
-}
-
-.flk-scale-kpi-val-row {
-  display: flex;
-  align-items: baseline;
-  gap: 4px;
-  margin-top: 2px;
-}
-
-.flk-scale-kpi-val {
-  font-size: 16px;
-  font-weight: 700;
-  letter-spacing: -0.025em;
-  font-variant-numeric: tabular-nums;
-  color: var(--flk-text);
-  line-height: 1.15;
-}
-
-.flk-scale-delta {
-  font-size: 10px;
-  font-weight: 600;
-  color: var(--flk-emerald);
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-
-.flk-scale-footnote {
-  font-size: 10.5px;
-  color: var(--flk-text-sub);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.flk-spark-area {
-  display: block;
-  width: 100%;
-}
-
-/* ============================================================
-   Compact Shared Primitives (Detail, Overview, Folders, Actions)
-   ============================================================ */
-.flk-avatar {
-  width: 26px;
-  height: 26px;
-  border-radius: 7px;
-  border: 1px solid var(--flk-border);
-  object-fit: contain;
-  background: #ffffff;
-  flex-shrink: 0;
-}
-
-.flk-avatar-round {
-  width: 24px;
-  height: 24px;
-  border-radius: 9999px;
-}
-
-.flk-avatar-fallback {
-  width: 26px;
-  height: 26px;
-  border-radius: 7px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 10px;
-  font-weight: 600;
-  color: #ffffff;
-  flex-shrink: 0;
-}
-
-.flk-avatar-fallback.flk-avatar-round {
-  width: 24px;
-  height: 24px;
-  border-radius: 9999px;
-  font-size: 9.5px;
-}
-
-/* Clean KPI inline strip */
-.flk-kpi-strip {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(96px, 1fr));
-  gap: 10px;
-  padding: 8px 0;
-  border-top: 1px solid var(--flk-border);
-  border-bottom: 1px solid var(--flk-border);
-}
-
-.flk-kpi-item {
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-  min-width: 0;
-}
-
-.flk-kpi-item-btn {
-  border: none;
-  background: transparent;
-  padding: 4px 6px;
-  margin: -4px -6px;
-  border-radius: 7px;
-  text-align: left;
-  transition: background 0.12s ease;
-}
-
-.flk-kpi-item-btn:hover {
-  background: var(--flk-surface);
-}
-
-.flk-kpi-label {
-  font-size: 9.5px;
-  font-weight: 600;
-  color: var(--flk-text-sub);
-  text-transform: uppercase;
-  letter-spacing: 0.045em;
-}
-
-.flk-kpi-val {
-  font-size: 15px;
-  font-weight: 650;
-  letter-spacing: -0.02em;
-  font-variant-numeric: tabular-nums;
-  color: var(--flk-text);
-}
-
-.flk-kpi-sub {
-  font-size: 10.5px;
-  color: var(--flk-text-sub);
-}
-
-/* Tight 2-col Ad Inspector */
-.flk-inspector-grid {
-  display: grid;
-  grid-template-columns: minmax(175px, 225px) 1fr;
-  gap: 14px;
-  align-items: start;
-}
-
-@media (max-width: 560px) {
-  .flk-inspector-grid {
-    grid-template-columns: 1fr;
-  }
-}
-
-.flk-inspector-media {
-  position: relative;
-  border-radius: 12px;
-  padding: var(--flk-bezel-pad);
-  background: var(--flk-bezel-bg);
-}
-
-.flk-inspector-frame {
-  border-radius: 10px;
-  overflow: hidden;
-  background: var(--flk-media-bg);
-}
-
-.flk-inspector-frame img,
-.flk-inspector-frame video {
-  width: 100%;
-  display: block;
-  max-height: 340px;
-  object-fit: contain;
-}
-
-.flk-carousel-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 4px 8px;
-  background: rgba(14, 16, 21, 0.9);
-  color: rgba(255, 255, 255, 0.9);
-  font-size: 11px;
-  font-weight: 500;
-  font-variant-numeric: tabular-nums;
-}
-
-.flk-carousel-arrow {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 22px;
-  height: 22px;
-  border: none;
-  border-radius: 5px;
-  background: rgba(255, 255, 255, 0.1);
-  color: #ffffff;
-  transition: background 0.12s ease;
-}
-
-.flk-carousel-arrow:hover {
-  background: rgba(255, 255, 255, 0.22);
-}
-
-/* Hairline list rows (Funnels / Landing pages) */
 .flk-list {
   display: flex;
   flex-direction: column;
@@ -961,49 +1319,152 @@ button {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 7px 4px;
+  padding: 9px 2px;
   border-bottom: 1px solid var(--flk-border);
   transition: background 0.12s ease;
 }
 
-.flk-list-row:first-child {
-  border-top: 1px solid var(--flk-border);
+.flk-list-row:last-child {
+  border-bottom: none;
 }
 
-.flk-list-row-clickable {
-  cursor: pointer;
-  border-radius: 6px;
-}
-
-.flk-list-row-clickable:hover {
-  background: var(--flk-surface);
-}
-
-/* Compact folder cards grid */
+/* ============================================================
+   Folder Cards Grid (with 3-thumb preview strip)
+   ============================================================ */
 .flk-folders-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(185px, 1fr));
-  gap: 8px;
+  grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
+  gap: 10px;
 }
 
 .flk-folder-card {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  padding: 10px 11px;
-  border-radius: 10px;
-  border: 1px solid var(--flk-border);
-  background: var(--flk-card-bg);
+  padding: 0;
+}
+
+.flk-folder-card-main {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 13px;
+  width: 100%;
+  border: none;
+  background: transparent;
   text-align: left;
-  transition: border-color 0.14s ease, background 0.14s ease;
 }
 
-.flk-folder-card:hover {
-  border-color: var(--flk-border-strong);
+.flk-folder-children {
+  display: flex;
+  flex-direction: column;
+  border-top: 1px solid var(--flk-border);
+  background: var(--flk-card-bg-subtle);
+  padding: 4px;
+  gap: 2px;
+}
+
+.flk-subfolder-row {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 9px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--flk-text);
+  text-align: left;
+  transition: background 0.12s ease;
+}
+
+.flk-subfolder-row:hover {
+  background: var(--flk-surface-hover);
+}
+
+.flk-folder-thumbs {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 5px;
+}
+
+.flk-folder-thumb {
+  width: 100%;
+  height: 44px;
+  border-radius: 7px;
+  object-fit: cover;
   background: var(--flk-surface);
+  border: 1px solid var(--flk-border);
+  display: block;
 }
 
-/* Subtle buttons, icons, pills */
+.flk-folder-header-pill {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 11px;
+  border-radius: 999px;
+  border: 1px solid var(--flk-card-border);
+  background: var(--flk-card-bg);
+  box-shadow: var(--flk-card-inset);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--flk-text);
+}
+
+.flk-breadcrumb {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  padding: 5px 11px;
+  border-radius: 999px;
+  border: 1px solid var(--flk-card-border);
+  background: var(--flk-card-bg);
+  box-shadow: var(--flk-card-inset);
+  font-size: 12px;
+}
+
+.flk-breadcrumb-btn {
+  border: none;
+  background: transparent;
+  padding: 0;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--flk-text-sub);
+  transition: color 0.12s ease;
+}
+
+.flk-breadcrumb-btn:hover {
+  color: var(--flk-text);
+}
+
+.flk-breadcrumb-sep {
+  color: var(--flk-text-muted);
+  font-size: 11px;
+}
+
+.flk-breadcrumb-current {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 650;
+  color: var(--flk-text);
+}
+
+.flk-subfolder-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+/* ============================================================
+   Shared Buttons, Pills, Quotes & Utilities
+   ============================================================ */
 .flk-icon-btn {
   display: inline-flex;
   align-items: center;
@@ -1011,8 +1472,8 @@ button {
   border: none;
   background: transparent;
   color: var(--flk-text-sub);
-  padding: 3px;
-  border-radius: 5px;
+  padding: 4px;
+  border-radius: 6px;
   flex-shrink: 0;
   transition: color 0.12s ease, background 0.12s ease;
 }
@@ -1027,30 +1488,32 @@ button {
   align-items: center;
   justify-content: center;
   gap: 5px;
-  padding: 4px 9px;
-  border-radius: 7px;
-  border: 1px solid var(--flk-border);
-  background: transparent;
+  padding: 6px 11px;
+  border-radius: 9px;
+  border: 1px solid var(--flk-card-border);
+  background: var(--flk-card-bg);
+  box-shadow: var(--flk-card-inset);
   color: var(--flk-text);
   font-size: 11.5px;
-  font-weight: 500;
+  font-weight: 550;
   white-space: nowrap;
-  transition: background 0.12s ease, border-color 0.12s ease;
+  transition: background 0.14s ease, border-color 0.14s ease, transform 0.14s ease;
 }
 
 .flk-btn:hover:not(:disabled) {
-  background: var(--flk-surface-hover);
-  border-color: var(--flk-border-strong);
+  background: var(--flk-card-bg-subtle);
+  border-color: var(--flk-card-border-hover);
 }
 
 .flk-btn:disabled {
-  opacity: 0.5;
+  opacity: 0.55;
   cursor: not-allowed;
 }
 
 .flk-btn-primary {
   background: var(--flk-cobalt);
   border-color: var(--flk-cobalt);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.24);
   color: #ffffff;
 }
 
@@ -1063,12 +1526,12 @@ button {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  padding: 1.5px 7px;
+  padding: 2px 7.5px;
   border-radius: 999px;
   border: 1px solid var(--flk-border);
   background: var(--flk-surface);
   font-size: 10.5px;
-  font-weight: 500;
+  font-weight: 550;
   color: var(--flk-text-sub);
   white-space: nowrap;
 }
@@ -1079,45 +1542,45 @@ button {
   color: var(--flk-cobalt-text);
 }
 
+.flk-pill-emerald {
+  background: var(--flk-emerald-soft);
+  border-color: transparent;
+  color: var(--flk-emerald-text);
+}
+
 .flk-pill-btn {
   cursor: pointer;
   transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
 }
 
 .flk-pill-btn:hover {
-  border-color: var(--flk-border-strong);
+  border-color: var(--flk-card-border-hover);
   color: var(--flk-text);
-}
-
-.flk-quote {
-  padding: 6px 10px;
-  border-left: 2px solid var(--flk-cobalt);
-  background: var(--flk-surface);
-  border-radius: 0 7px 7px 0;
-  font-size: 12px;
-  font-weight: 500;
-  line-height: 1.42;
 }
 
 .flk-section-label {
   font-size: 10px;
-  font-weight: 600;
+  font-weight: 650;
   color: var(--flk-text-sub);
   text-transform: uppercase;
-  letter-spacing: 0.045em;
-}
-
-.flk-notice {
-  padding: 8px 11px;
-  border-radius: 9px;
-  border: 1px solid var(--flk-border);
-  background: var(--flk-surface);
-  font-size: 12px;
+  letter-spacing: 0.055em;
 }
 
 .flk-notice-error {
-  border-color: rgba(239, 68, 68, 0.35);
-  color: #ef4444;
+  border-color: rgba(244, 63, 94, 0.35);
+  color: var(--flk-rose-text);
+}
+
+.flk-check-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 9999px;
+  background: var(--flk-emerald-soft);
+  color: var(--flk-emerald-text);
+  flex-shrink: 0;
 }
 
 .flk-toast {
@@ -1125,20 +1588,21 @@ button {
   right: 10px;
   bottom: 10px;
   z-index: 50;
-  background: #111318;
-  color: #f9fafb;
-  padding: 5px 10px;
-  border-radius: 7px;
+  background: #0f172a;
+  color: #f8fafc;
+  padding: 6px 11px;
+  border-radius: 8px;
   font-size: 11px;
-  font-weight: 500;
-  border: 1px solid rgba(255, 255, 255, 0.12);
+  font-weight: 550;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.28);
 }
 
 /* Layout utilities */
 .flk-stack {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 10px;
 }
 
 .flk-row {
@@ -1184,7 +1648,7 @@ button {
   padding: 0;
   color: var(--flk-text-sub);
   font-size: 11.5px;
-  font-weight: 500;
+  font-weight: 550;
   transition: color 0.12s ease;
 }
 

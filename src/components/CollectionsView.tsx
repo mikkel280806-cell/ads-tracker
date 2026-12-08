@@ -5,8 +5,11 @@ import { createPortal } from "react-dom";
 import {
   ArrowLeft,
   Check,
+  ChevronRight,
   Film,
   Folder,
+  FolderPlus,
+  Heart,
   Layers,
   Link2,
   Loader2,
@@ -17,6 +20,15 @@ import {
   X,
 } from "lucide-react";
 import type { Ad, Board, Brand } from "@/lib/types";
+import {
+  canMoveFolder,
+  flattenFoldersForPicker,
+  getChildFolders,
+  getDescendantFolderIds,
+  getFolderPath,
+  isLikesFolder,
+} from "@/lib/folder-tree";
+import { isVideoMediaUrl } from "@/lib/url-parser";
 import { AdCard } from "./AdCard";
 import { MasonryGrid } from "./MasonryGrid";
 import { InstagramColorIcon } from "./BrandIcons";
@@ -104,8 +116,15 @@ interface CollectionsViewProps {
   brands: Brand[];
   selectedFolderId: string | null;
   onSelectFolder: (folderId: string | null) => void;
-  onCreateBoard: (name: string, accentColor?: string) => void;
-  onUpdateBoard: (boardId: string, patch: { name: string; accent_color: string }) => void;
+  onCreateBoard: (
+    name: string,
+    accentColor?: string,
+    parentId?: string | null
+  ) => void;
+  onUpdateBoard: (
+    boardId: string,
+    patch: { name: string; accent_color: string; parent_id?: string | null }
+  ) => void;
   onDeleteBoard: (boardId: string) => void;
   onOpenShop: (brandId: string) => void;
   onOpenAd: (ad: Ad) => void;
@@ -189,15 +208,22 @@ export function CollectionsView({
   const [name, setName] = useState("");
   const [newColor, setNewColor] = useState(FOLDER_COLORS[0]);
 
+  // Inline Subfolder creation state (keyed by parent folder ID so folder switch auto-closes)
+  const [creatingSubForId, setCreatingSubForId] = useState<string | null>(null);
+  const [subName, setSubName] = useState("");
+  const [subColor, setSubColor] = useState(FOLDER_COLORS[0]);
+
   // Edit Folder Modal state
   const [editingBoard, setEditingBoard] = useState<Board | null>(null);
   const [editName, setEditName] = useState("");
   const [editColor, setEditColor] = useState(FOLDER_COLORS[0]);
+  const [editParentId, setEditParentId] = useState<string | null>(null);
 
   const openEditModal = (board: Board) => {
     setEditingBoard(board);
     setEditName(board.name);
     setEditColor(board.accent_color || FOLDER_COLORS[0]);
+    setEditParentId(board.parent_id ?? null);
   };
 
   const handleSaveEdit = (e: React.FormEvent) => {
@@ -206,9 +232,16 @@ export function CollectionsView({
     onUpdateBoard(editingBoard.id, {
       name: editName.trim(),
       accent_color: editColor,
+      parent_id: editParentId,
     });
     setEditingBoard(null);
   };
+
+  const validParentCandidates = editingBoard
+    ? flattenFoldersForPicker(boards).filter((entry) =>
+        canMoveFolder(boards, editingBoard.id, entry.board.id)
+      )
+    : [];
 
   const editFolderModal =
     editingBoard && typeof document !== "undefined"
@@ -299,6 +332,26 @@ export function CollectionsView({
                 />
               </label>
             </div>
+          </div>
+
+          <div>
+            <label className="mb-1.5 block text-[11.5px] font-semibold text-[#334155]">
+              Placering (Overordnet folder)
+            </label>
+            <select
+              value={editParentId || ""}
+              onChange={(e) => setEditParentId(e.target.value || null)}
+              className="w-full rounded-xl border border-[#E2E6EF] bg-[#F7F8FB] px-3 py-2.5 text-[16px] text-[#0F172A] outline-none focus:border-[#0027eb] focus:bg-white sm:text-[13.5px]"
+            >
+              <option value="">Top-niveau (Ingen overordnet folder)</option>
+              {validParentCandidates.map((entry) => (
+                <option key={entry.board.id} value={entry.board.id}>
+                  {"\u00A0".repeat(entry.depth * 3)}
+                  {entry.depth > 0 ? "↳ " : ""}
+                  {entry.board.name}
+                </option>
+              ))}
+            </select>
           </div>
 
           <div className="flex items-center justify-end gap-2 pt-1">
@@ -578,8 +631,10 @@ export function CollectionsView({
 
   const activeFolder = boards.find((b) => b.id === selectedFolderId) || null;
 
-  // FOLDER DETAIL VIEW (Shows saved Ads & custom Videos inside this folder)
+  // FOLDER DETAIL VIEW (Shows subfolders, saved Ads & custom Videos inside this folder)
   if (activeFolder) {
+    const breadcrumb = getFolderPath(boards, activeFolder.id);
+    const childFolders = getChildFolders(boards, activeFolder.id);
     const folderAds = ads.filter((a) => a.board_ids.includes(activeFolder.id));
     const folderPending = pendingItems.filter(
       (p) => p.folderId === activeFolder.id
@@ -592,55 +647,186 @@ export function CollectionsView({
       ...folderAds.map((ad) => ({ kind: "ad" as const, ad })),
     ];
 
+    const creatingSubHere = creatingSubForId === activeFolder.id;
+
+    const handleCreateSubfolder = (e: React.FormEvent) => {
+      e.preventDefault();
+      if (!subName.trim()) return;
+      onCreateBoard(subName.trim(), subColor, activeFolder.id);
+      setSubName("");
+      setCreatingSubForId(null);
+    };
+
     return (
       <div className="space-y-6">
-        <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[#E6E9F0] pb-4">
-          <div className="flex items-center gap-3">
+        <div className="space-y-3 border-b border-[#E6E9F0] pb-4">
+          {/* Breadcrumb Navigation */}
+          <nav
+            aria-label="Folder-sti"
+            className="flex flex-wrap items-center gap-1 text-xs font-medium text-[#64748B]"
+          >
             <button
               type="button"
+              data-no-glass="true"
               onClick={() => onSelectFolder(null)}
-              className="flex h-9 w-9 items-center justify-center rounded-xl border border-[#E2E6EF] bg-white text-[#475569] hover:border-[#CBD5E1] hover:text-[#0F172A]"
+              className="rounded-md px-1.5 py-0.5 transition-colors hover:bg-[#F1F5F9] hover:text-[#0F172A]"
             >
-              <ArrowLeft className="h-4 w-4" />
+              Folders
             </button>
-            <span
-              className="flex h-10 w-10 items-center justify-center rounded-xl text-white shadow-sm"
-              style={{ backgroundColor: activeFolder.accent_color }}
-            >
-              <Folder className="h-5 w-5" />
-            </span>
-            <div>
-              <h1 className="font-display text-[19px] font-bold text-[#0F172A]">
-                {activeFolder.name}
-              </h1>
-              <p className="text-xs text-[#64748B]">
-                {folderAds.length} videoer &amp; ads
-              </p>
+            {breadcrumb.map((crumb, idx) => {
+              const isLast = idx === breadcrumb.length - 1;
+              return (
+                <React.Fragment key={crumb.id}>
+                  <ChevronRight className="h-3.5 w-3.5 text-[#94A3B8]" />
+                  {isLast ? (
+                    <span className="px-1.5 py-0.5 font-semibold text-[#0F172A]">
+                      {crumb.name}
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      data-no-glass="true"
+                      onClick={() => onSelectFolder(crumb.id)}
+                      className="rounded-md px-1.5 py-0.5 transition-colors hover:bg-[#F1F5F9] hover:text-[#0F172A]"
+                    >
+                      {crumb.name}
+                    </button>
+                  )}
+                </React.Fragment>
+              );
+            })}
+          </nav>
+
+          <div className="flex flex-wrap items-center justify-between gap-4">
+            <div className="flex items-center gap-3">
+              <button
+                type="button"
+                data-no-glass="true"
+                onClick={() => onSelectFolder(activeFolder.parent_id ?? null)}
+                aria-label="Tilbage"
+                className="flex h-9 w-9 items-center justify-center rounded-xl border border-[#E2E6EF] bg-white text-[#475569] hover:border-[#CBD5E1] hover:text-[#0F172A]"
+              >
+                <ArrowLeft className="h-4 w-4" />
+              </button>
+              <span
+                className="flex h-10 w-10 items-center justify-center rounded-xl text-white shadow-sm"
+                style={{ backgroundColor: activeFolder.accent_color }}
+              >
+                {isLikesFolder(activeFolder.id) ? (
+                  <Heart className="h-5 w-5 fill-white" />
+                ) : (
+                  <Folder className="h-5 w-5" />
+                )}
+              </span>
+              <div>
+                <h1 className="font-display text-[19px] font-bold text-[#0F172A]">
+                  {activeFolder.name}
+                </h1>
+                <p className="text-xs text-[#64748B]">
+                  {folderAds.length} videoer &amp; ads
+                  {childFolders.length > 0
+                    ? ` · ${childFolders.length} ${childFolders.length === 1 ? "subfolder" : "subfolders"}`
+                    : ""}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                data-no-glass="true"
+                onClick={() => {
+                  if (creatingSubHere) {
+                    setCreatingSubForId(null);
+                  } else {
+                    setSubColor(activeFolder.accent_color || FOLDER_COLORS[0]);
+                    setSubName("");
+                    setCreatingSubForId(activeFolder.id);
+                  }
+                }}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-[#E2E6EF] bg-white px-3 py-2 text-xs font-semibold text-[#334155] transition-colors hover:border-[#CBD5E1] hover:bg-[#F8FAFC] hover:text-[#0F172A]"
+              >
+                <FolderPlus className="h-3.5 w-3.5" />
+                Ny subfolder
+              </button>
+              {!isLikesFolder(activeFolder.id) && (
+                <button
+                  type="button"
+                  data-no-glass="true"
+                  onClick={() => openEditModal(activeFolder)}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-[#E2E6EF] bg-white px-3 py-2 text-xs font-semibold text-[#334155] transition-colors hover:border-[#CBD5E1] hover:bg-[#F8FAFC] hover:text-[#0F172A]"
+                >
+                  <Pencil className="h-3.5 w-3.5" />
+                  Rediger
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  resetAddModal();
+                  setAddModalOpen(true);
+                }}
+                className="adtrack-btn-primary inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold text-white transition-colors"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                Tilføj video
+              </button>
             </div>
           </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={() => openEditModal(activeFolder)}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-[#E2E6EF] bg-white px-3 py-2 text-xs font-semibold text-[#334155] transition-colors hover:border-[#CBD5E1] hover:bg-[#F8FAFC] hover:text-[#0F172A]"
-            >
-              <Pencil className="h-3.5 w-3.5" />
-              Rediger
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                resetAddModal();
-                setAddModalOpen(true);
-              }}
-              className="adtrack-btn-primary inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold text-white transition-colors"
-            >
-              <Plus className="h-3.5 w-3.5" />
-              Tilføj video
-            </button>
-          </div>
         </div>
+
+        {/* Inline Subfolder Form */}
+        {creatingSubHere && (
+          <form
+            onSubmit={handleCreateSubfolder}
+            className="animate-sheet-up space-y-3 rounded-2xl border border-[#DCE3F5] bg-white p-3.5"
+          >
+            <div className="flex items-center gap-2">
+              <input
+                type="text"
+                autoFocus
+                value={subName}
+                onChange={(e) => setSubName(e.target.value)}
+                placeholder={`Navn på ny subfolder i ${activeFolder.name}...`}
+                className="min-w-0 flex-1 rounded-xl border border-[#DCE1EC] bg-[#FAFBFD] px-3.5 py-2 text-[16px] text-[#0F172A] outline-none focus:border-[#0027eb] focus:bg-white sm:text-sm"
+              />
+              <button
+                type="button"
+                data-no-glass="true"
+                onClick={() => setCreatingSubForId(null)}
+                className="rounded-xl px-3 py-2 text-xs font-semibold text-[#64748B] hover:bg-[#F1F5F9] hover:text-[#0F172A]"
+              >
+                Annuller
+              </button>
+              <button
+                type="submit"
+                disabled={!subName.trim()}
+                className="adtrack-btn-primary shrink-0 rounded-xl px-4 py-2.5 text-xs font-semibold text-white disabled:opacity-50 sm:py-2"
+              >
+                Opret Subfolder
+              </button>
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {FOLDER_COLORS.map((hex) => {
+                const selected = subColor.toLowerCase() === hex.toLowerCase();
+                return (
+                  <button
+                    key={hex}
+                    type="button"
+                    onClick={() => setSubColor(hex)}
+                    aria-label={`Vælg farve ${hex}`}
+                    className={`flex h-6 w-6 items-center justify-center rounded-full transition-transform hover:scale-105 ${
+                      selected ? "ring-2 ring-[#0F172A] ring-offset-2" : ""
+                    }`}
+                    style={{ backgroundColor: hex }}
+                  >
+                    {selected && <Check className="h-3 w-3 text-white" />}
+                  </button>
+                );
+              })}
+            </div>
+          </form>
+        )}
 
         {editFolderModal}
 
@@ -900,6 +1086,102 @@ export function CollectionsView({
             document.body
           )}
 
+        {/* Subfolders Grid (nested directly inside activeFolder) */}
+        {childFolders.length > 0 && (
+          <div className="space-y-3">
+            <h2 className="flex items-center gap-2 font-display text-sm font-bold text-[#0F172A]">
+              <Folder className="h-4 w-4 text-[#64748B]" />
+              Subfolders ({childFolders.length})
+            </h2>
+            <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-3">
+              {childFolders.map((sub) => {
+                const subTreeIds = new Set(getDescendantFolderIds(boards, sub.id));
+                const subTreeAds = ads.filter((a) =>
+                  a.board_ids.some((id) => subTreeIds.has(id))
+                );
+                const nestedCount = getChildFolders(boards, sub.id).length;
+                const previewImg = subTreeAds
+                  .map((a) => a.fallback_image_url || a.thumbnail_url)
+                  .find((url) => url && !isVideoMediaUrl(url));
+
+                return (
+                  <div
+                    key={sub.id}
+                    className="adtrack-card-interactive group flex items-center justify-between gap-3 rounded-2xl p-3"
+                  >
+                    <button
+                      type="button"
+                      data-no-glass="true"
+                      onClick={() => onSelectFolder(sub.id)}
+                      className="flex min-w-0 flex-1 items-center gap-3 text-left"
+                    >
+                      <span
+                        className="flex h-12 w-12 shrink-0 items-center justify-center overflow-hidden rounded-xl text-white shadow-xs"
+                        style={{
+                          backgroundColor: previewImg
+                            ? "#F3F5F9"
+                            : sub.accent_color,
+                        }}
+                      >
+                        {previewImg ? (
+                          /* eslint-disable-next-line @next/next/no-img-element */
+                          <img
+                            src={previewImg}
+                            alt={sub.name}
+                            className="h-full w-full object-cover"
+                          />
+                        ) : (
+                          <Folder className="h-5 w-5" />
+                        )}
+                      </span>
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5">
+                          <span
+                            className="h-2 w-2 shrink-0 rounded-full"
+                            style={{ backgroundColor: sub.accent_color }}
+                          />
+                          <p className="truncate font-display text-[14px] font-bold text-[#0F172A]">
+                            {sub.name}
+                          </p>
+                        </div>
+                        <p className="mt-0.5 font-mono-num text-[11.5px] text-[#64748B]">
+                          {subTreeAds.length} videoer &amp; ads
+                          {nestedCount > 0
+                            ? ` · ${nestedCount} ${nestedCount === 1 ? "subfolder" : "subfolders"}`
+                            : ""}
+                        </p>
+                      </div>
+                    </button>
+
+                    <div className="flex items-center gap-0.5">
+                      <button
+                        type="button"
+                        data-no-glass="true"
+                        onClick={() => openEditModal(sub)}
+                        aria-label={`Rediger ${sub.name}`}
+                        title="Rediger subfolder"
+                        className="rounded-lg p-1.5 text-[#94A3B8] transition-all hover:bg-[#F1F5F9] hover:text-[#0F172A] sm:opacity-0 sm:group-hover:opacity-100"
+                      >
+                        <Pencil className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        data-no-glass="true"
+                        onClick={() => onDeleteBoard(sub.id)}
+                        aria-label={`Slet ${sub.name}`}
+                        title="Slet subfolder"
+                        className="rounded-lg p-1.5 text-[#94A3B8] transition-all hover:bg-[#FFF1F2] hover:text-[#E11D48] sm:opacity-0 sm:group-hover:opacity-100"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
         {/* Saved Ads, Custom Videos & Live Loading Cards inside Folder */}
         {folderEntries.length > 0 && (
           <div className="space-y-3">
@@ -1009,13 +1291,13 @@ export function CollectionsView({
           </div>
         )}
 
-        {folderEntries.length === 0 && (
+        {folderEntries.length === 0 && childFolders.length === 0 && (
           <div className="px-6 py-14 text-center">
             <p className="font-display text-sm font-bold text-[#0F172A]">
               Denne folder er tom endnu
             </p>
             <p className="mt-1 text-xs text-[#64748B]">
-              Klik på <strong>+ Tilføj video</strong> øverst for at uploade fra Fotos/Filer eller importere et Instagram-link – eller gem ads fra <strong>Ads</strong>.
+              Klik på <strong>+ Ny subfolder</strong> for at organisere i undermapper, <strong>+ Tilføj video</strong> for at uploade eller importere – eller gem ads fra <strong>Ads</strong>.
             </p>
           </div>
         )}
@@ -1084,14 +1366,18 @@ export function CollectionsView({
         </form>
       )}
 
-      {/* ASYMMETRIC 3-PHOTO BENTO COLLAGE CARDS */}
+      {/* ASYMMETRIC 3-PHOTO BENTO COLLAGE CARDS (Top-level folders; shows recursive count & subfolders) */}
       <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3">
-        {boards.map((board) => {
-          const folderAds = ads.filter((a) => a.board_ids.includes(board.id));
+        {getChildFolders(boards, null).map((board) => {
+          const descendantIds = new Set(getDescendantFolderIds(boards, board.id));
+          const directSubfolders = getChildFolders(boards, board.id).length;
+          const folderAds = ads.filter((a) =>
+            a.board_ids.some((id) => descendantIds.has(id))
+          );
 
           const previewImages: string[] = folderAds
             .map((a) => a.fallback_image_url || a.thumbnail_url)
-            .filter(Boolean);
+            .filter((url): url is string => Boolean(url && !isVideoMediaUrl(url)));
 
           const leftImg = previewImages[0];
           const topRightImg = previewImages[1];
@@ -1126,7 +1412,11 @@ export function CollectionsView({
                         className="flex h-9 w-9 items-center justify-center rounded-xl text-white shadow-sm"
                         style={{ backgroundColor: board.accent_color }}
                       >
-                        <Folder className="h-4 w-4" />
+                        {isLikesFolder(board.id) ? (
+                          <Heart className="h-4 w-4 fill-white" />
+                        ) : (
+                          <Folder className="h-4 w-4" />
+                        )}
                       </span>
                     </div>
                   )}
@@ -1166,39 +1456,51 @@ export function CollectionsView({
                   className="min-w-0 flex-1 text-left"
                 >
                   <div className="flex items-center gap-2">
-                    <span
-                      className="h-2.5 w-2.5 shrink-0 rounded-full"
-                      style={{ backgroundColor: board.accent_color }}
-                    />
+                    {isLikesFolder(board.id) ? (
+                      <Heart
+                        className="h-3.5 w-3.5 shrink-0 fill-current"
+                        style={{ color: board.accent_color }}
+                      />
+                    ) : (
+                      <span
+                        className="h-2.5 w-2.5 shrink-0 rounded-full"
+                        style={{ backgroundColor: board.accent_color }}
+                      />
+                    )}
                     <span className="truncate font-display text-[14.5px] font-bold text-[#0F172A]">
                       {board.name}
                     </span>
                   </div>
                   <p className="mt-0.5 pl-4.5 font-mono-num text-[11.5px] text-[#64748B]">
                     {folderAds.length} videoer &amp; ads
+                    {directSubfolders > 0
+                      ? ` · ${directSubfolders} ${directSubfolders === 1 ? "subfolder" : "subfolders"}`
+                      : ""}
                   </p>
                 </button>
 
-                <div className="flex items-center gap-0.5">
-                  <button
-                    type="button"
-                    onClick={() => openEditModal(board)}
-                    aria-label={`Rediger ${board.name}`}
-                    title="Rediger navn & farve"
-                    className="rounded-lg p-1.5 text-[#94A3B8] transition-all hover:bg-[#F1F5F9] hover:text-[#0F172A] sm:opacity-0 sm:group-hover:opacity-100"
-                  >
-                    <Pencil className="h-3.5 w-3.5" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => onDeleteBoard(board.id)}
-                    aria-label={`Slet ${board.name}`}
-                    title="Slet folder"
-                    className="rounded-lg p-1.5 text-[#94A3B8] transition-all hover:bg-[#FFF1F2] hover:text-[#E11D48] sm:opacity-0 sm:group-hover:opacity-100"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                  </button>
-                </div>
+                {!isLikesFolder(board.id) && (
+                  <div className="flex items-center gap-0.5">
+                    <button
+                      type="button"
+                      onClick={() => openEditModal(board)}
+                      aria-label={`Rediger ${board.name}`}
+                      title="Rediger navn & farve"
+                      className="rounded-lg p-1.5 text-[#94A3B8] transition-all hover:bg-[#F1F5F9] hover:text-[#0F172A] sm:opacity-0 sm:group-hover:opacity-100"
+                    >
+                      <Pencil className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onDeleteBoard(board.id)}
+                      aria-label={`Slet ${board.name}`}
+                      title="Slet folder"
+                      className="rounded-lg p-1.5 text-[#94A3B8] transition-all hover:bg-[#FFF1F2] hover:text-[#E11D48] sm:opacity-0 sm:group-hover:opacity-100"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                )}
               </div>
             </div>
           );

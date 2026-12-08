@@ -12,6 +12,7 @@ import {
   EyeOff,
   Globe,
   KeyRound,
+  Languages,
   Loader2,
   LogOut,
   Plug,
@@ -22,6 +23,7 @@ import {
 import type { ConnectorStatus } from "@/lib/types";
 import { createSupabaseBrowserClient } from "@/lib/supabase/client";
 import {
+  clearLoggedInClient,
   markReturningUserClient,
   RETURNING_USER_COOKIE,
   resolveSharedCookieDomain,
@@ -29,6 +31,7 @@ import {
 
 type SettingsSection = "profile" | "preferences" | "security" | "integrations";
 type DefaultMarket = "ALL" | "DK" | "US";
+type ProfileLanguage = "en";
 
 interface ProfileData {
   id: string;
@@ -38,6 +41,7 @@ interface ProfileData {
   company: string;
   role: string;
   default_market: DefaultMarket;
+  preferred_language: ProfileLanguage;
   created_at: string | null;
   updated_at: string | null;
   providers: string[];
@@ -74,6 +78,18 @@ const MARKET_OPTIONS: Array<{
     id: "US",
     label: "USA / Global",
     description: "Start direkte med internationale DTC-brands",
+  },
+];
+
+const LANGUAGE_OPTIONS: Array<{
+  id: ProfileLanguage;
+  label: string;
+  description: string;
+}> = [
+  {
+    id: "en",
+    label: "Engelsk (English)",
+    description: "Oversæt annonce-copy og video-scripts til engelsk i Ad Inspect",
   },
 ];
 
@@ -141,6 +157,7 @@ export function SettingsView() {
   const [company, setCompany] = useState("");
   const [role, setRole] = useState("");
   const [defaultMarket, setDefaultMarket] = useState<DefaultMarket>("ALL");
+  const [preferredLanguage, setPreferredLanguage] = useState<ProfileLanguage>("en");
   const [avatarFailed, setAvatarFailed] = useState(false);
 
   // Save states
@@ -151,6 +168,10 @@ export function SettingsView() {
   const [savingPrefs, setSavingPrefs] = useState(false);
   const [prefsSaved, setPrefsSaved] = useState(false);
   const [prefsError, setPrefsError] = useState<string | null>(null);
+
+  const [savingLanguage, setSavingLanguage] = useState(false);
+  const [languageSaved, setLanguageSaved] = useState(false);
+  const [languageError, setLanguageError] = useState<string | null>(null);
 
   // Password update state
   const [newPassword, setNewPassword] = useState("");
@@ -189,6 +210,14 @@ export function SettingsView() {
         setCompany(data.profile.company || "");
         setRole(data.profile.role || "");
         setDefaultMarket(data.profile.default_market || "ALL");
+        const resolvedLang: ProfileLanguage =
+          data.profile.preferred_language === "en" ? "en" : "en";
+        setPreferredLanguage(resolvedLang);
+        try {
+          localStorage.setItem("flake_profile_language", resolvedLang);
+        } catch {
+          // ignore storage restrictions
+        }
         if (data.connectors) setConnectors(data.connectors);
         if (data.endpoints) setEndpoints(data.endpoints);
         markReturningUserClient();
@@ -284,6 +313,39 @@ export function SettingsView() {
     }
   };
 
+  const handleSaveLanguagePreference = async (lang: ProfileLanguage) => {
+    setPreferredLanguage(lang);
+    setSavingLanguage(true);
+    setLanguageSaved(false);
+    setLanguageError(null);
+
+    try {
+      try {
+        localStorage.setItem("flake_profile_language", lang);
+      } catch {
+        // ignore storage restrictions
+      }
+      const res = await fetch("/api/profile", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ preferred_language: lang }),
+      });
+      const data = (await res.json()) as ProfileApiResponse;
+      if (!res.ok || !data.ok || !data.profile) {
+        throw new Error(data.error || "Kunne ikke gemme sprog.");
+      }
+      setProfile(data.profile);
+      setLanguageSaved(true);
+      window.setTimeout(() => setLanguageSaved(false), 2500);
+    } catch (err) {
+      setLanguageError(
+        err instanceof Error ? err.message : "Kunne ikke gemme sprog."
+      );
+    } finally {
+      setSavingLanguage(false);
+    }
+  };
+
   const handleToggleRememberDevice = () => {
     if (typeof document === "undefined" || typeof window === "undefined") return;
 
@@ -355,6 +417,7 @@ export function SettingsView() {
     setSigningOut(true);
     try {
       markReturningUserClient();
+      clearLoggedInClient();
       const supabase = createSupabaseBrowserClient();
       if (supabase) {
         await supabase.auth.signOut();
@@ -711,6 +774,68 @@ export function SettingsView() {
                   </section>
 
                   <section className="overflow-hidden rounded-2xl border border-[#E6E9F0] bg-white p-6 shadow-[0_1px_3px_rgba(15,23,42,0.03)]">
+                    <div className="flex items-start justify-between gap-4">
+                      <div>
+                        <h3 className="font-display text-[15px] font-semibold text-[#101828]">
+                          Sprog (Oversættelse)
+                        </h3>
+                        <p className="mt-0.5 text-[13px] text-[#667085]">
+                          Vælg hvilket sprog annonce-copy og video-scripts skal
+                          oversættes til i Ad Inspect.
+                        </p>
+                      </div>
+                      {savingLanguage ? (
+                        <Loader2 className="h-4 w-4 shrink-0 animate-spin text-[#667085]" />
+                      ) : languageSaved ? (
+                        <span className="inline-flex shrink-0 items-center gap-1 text-[12px] font-medium text-[#166534]">
+                          <Check className="h-3.5 w-3.5" />
+                          Gemt
+                        </span>
+                      ) : null}
+                    </div>
+
+                    {languageError && (
+                      <div className="mt-4 flex items-start gap-2 rounded-xl border border-[#FECACA] bg-[#FEF2F2] px-3.5 py-2.5 text-[12.5px] text-[#991B1B]">
+                        <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                        <span>{languageError}</span>
+                      </div>
+                    )}
+
+                    <div className="mt-4 grid gap-2.5 sm:grid-cols-3">
+                      {LANGUAGE_OPTIONS.map((option) => {
+                        const selected = preferredLanguage === option.id;
+                        return (
+                          <button
+                            key={option.id}
+                            type="button"
+                            onClick={() =>
+                              void handleSaveLanguagePreference(option.id)
+                            }
+                            className={`flex flex-col items-start rounded-xl border p-3.5 text-left transition-all ${
+                              selected
+                                ? "border-[#111318] bg-[#F9FAFB] ring-1 ring-[#111318]"
+                                : "border-[#E4E7EC] bg-white hover:border-[#D0D5DD] hover:bg-[#F9FAFB]"
+                            }`}
+                          >
+                            <span className="flex w-full items-center justify-between gap-2">
+                              <span className="inline-flex items-center gap-1.5 text-[13px] font-semibold text-[#101828]">
+                                <Languages className="h-3.5 w-3.5 text-[#475467]" />
+                                {option.label}
+                              </span>
+                              {selected && (
+                                <Check className="h-3.5 w-3.5 text-[#101828]" />
+                              )}
+                            </span>
+                            <span className="mt-1.5 text-[11.5px] leading-relaxed text-[#667085]">
+                              {option.description}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </section>
+
+                  <section className="overflow-hidden rounded-2xl border border-[#E6E9F0] bg-white p-6 shadow-[0_1px_3px_rgba(15,23,42,0.03)]">
                     <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
                       <div>
                         <h3 className="font-display text-[15px] font-semibold text-[#101828]">
@@ -849,6 +974,68 @@ export function SettingsView() {
                         </button>
                       </div>
                     </form>
+                  </section>
+
+                  <section className="overflow-hidden rounded-2xl border border-[#E6E9F0] bg-white p-6 shadow-[0_1px_3px_rgba(15,23,42,0.03)]">
+                    <div className="flex items-start justify-between gap-4">
+                      <div>
+                        <h3 className="font-display text-[15px] font-semibold text-[#101828]">
+                          Sprog (Oversættelse)
+                        </h3>
+                        <p className="mt-0.5 text-[13px] text-[#667085]">
+                          Vælg hvilket sprog annonce-copy og video-scripts skal
+                          oversættes til i Ad Inspect.
+                        </p>
+                      </div>
+                      {savingLanguage ? (
+                        <Loader2 className="h-4 w-4 shrink-0 animate-spin text-[#667085]" />
+                      ) : languageSaved ? (
+                        <span className="inline-flex shrink-0 items-center gap-1 text-[12px] font-medium text-[#166534]">
+                          <Check className="h-3.5 w-3.5" />
+                          Gemt
+                        </span>
+                      ) : null}
+                    </div>
+
+                    {languageError && (
+                      <div className="mt-4 flex items-start gap-2 rounded-xl border border-[#FECACA] bg-[#FEF2F2] px-3.5 py-2.5 text-[12.5px] text-[#991B1B]">
+                        <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                        <span>{languageError}</span>
+                      </div>
+                    )}
+
+                    <div className="mt-4 grid gap-2.5 sm:grid-cols-3">
+                      {LANGUAGE_OPTIONS.map((option) => {
+                        const selected = preferredLanguage === option.id;
+                        return (
+                          <button
+                            key={option.id}
+                            type="button"
+                            onClick={() =>
+                              void handleSaveLanguagePreference(option.id)
+                            }
+                            className={`flex flex-col items-start rounded-xl border p-3.5 text-left transition-all ${
+                              selected
+                                ? "border-[#111318] bg-[#F9FAFB] ring-1 ring-[#111318]"
+                                : "border-[#E4E7EC] bg-white hover:border-[#D0D5DD] hover:bg-[#F9FAFB]"
+                            }`}
+                          >
+                            <span className="flex w-full items-center justify-between gap-2">
+                              <span className="inline-flex items-center gap-1.5 text-[13px] font-semibold text-[#101828]">
+                                <Languages className="h-3.5 w-3.5 text-[#475467]" />
+                                {option.label}
+                              </span>
+                              {selected && (
+                                <Check className="h-3.5 w-3.5 text-[#101828]" />
+                              )}
+                            </span>
+                            <span className="mt-1.5 text-[11.5px] leading-relaxed text-[#667085]">
+                              {option.description}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
                   </section>
 
                   <section className="overflow-hidden rounded-2xl border border-[#E6E9F0] bg-white p-6 shadow-[0_1px_3px_rgba(15,23,42,0.03)]">

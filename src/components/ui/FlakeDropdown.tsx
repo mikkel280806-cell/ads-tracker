@@ -27,6 +27,7 @@ export interface FlakePopoverProps {
   width?: number;
   minWidth?: number;
   maxHeight?: number;
+  showBackdrop?: boolean;
   className?: string;
   children: React.ReactNode;
 }
@@ -45,6 +46,7 @@ export function FlakePopover({
   width,
   minWidth,
   maxHeight: maxHeightCap = 340,
+  showBackdrop = true,
   className = "",
   children,
 }: FlakePopoverProps) {
@@ -210,7 +212,7 @@ export function FlakePopover({
           onOpenChange(false);
         }}
         className={`fixed inset-0 z-[110] ${
-          open ? "pointer-events-auto" : "pointer-events-none"
+          open && showBackdrop ? "pointer-events-auto" : "pointer-events-none"
         }`}
       />
 

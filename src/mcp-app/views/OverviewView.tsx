@@ -6,7 +6,7 @@ import type {
   McpShopSummary,
 } from "../types";
 import { AdCardItem } from "./AdsView";
-import { BrandVelocityTable } from "./ShopsView";
+import { BrandCardsGrid } from "./ShopsView";
 
 export function OverviewView({
   totals,
@@ -36,18 +36,20 @@ export function OverviewView({
   ctx: AppActionsContext;
 }) {
   return (
-    <div className="flk-stack" style={{ gap: 12 }}>
-      {/* 4 Crisp Inline KPIs */}
-      <div className="flk-kpi-strip">
+    <div className="flk-stack" style={{ gap: 14 }}>
+      {/* 4 Crisp Elevated Mini KPI Cards */}
+      <div className="flk-kpi-grid">
         <button
           type="button"
-          className="flk-kpi-item flk-kpi-item-btn"
+          className="flk-card flk-card-interactive flk-kpi-card"
           onClick={() =>
             void ctx.callTool("list_shops", { market: "ALL", limit: 8 })
           }
         >
           <span className="flk-kpi-label">Brands</span>
-          <span className="flk-kpi-val">{totals.shops_total}</span>
+          <span className="flk-kpi-val">
+            {totals.shops_total.toLocaleString("da-DK")}
+          </span>
           <span className="flk-kpi-sub">
             {totals.shops_dk} DK · {totals.shops_us_global} US
           </span>
@@ -55,7 +57,7 @@ export function OverviewView({
 
         <button
           type="button"
-          className="flk-kpi-item flk-kpi-item-btn"
+          className="flk-card flk-card-interactive flk-kpi-card"
           onClick={() =>
             void ctx.callTool("search_ads", { sort_by: "top", limit: 8 })
           }
@@ -71,7 +73,7 @@ export function OverviewView({
 
         <button
           type="button"
-          className="flk-kpi-item flk-kpi-item-btn"
+          className="flk-card flk-card-interactive flk-kpi-card"
           onClick={() =>
             void ctx.callTool("search_ads", {
               dedicated_lp_only: true,
@@ -90,17 +92,18 @@ export function OverviewView({
 
         <button
           type="button"
-          className="flk-kpi-item flk-kpi-item-btn"
+          className="flk-card flk-card-interactive flk-kpi-card"
           onClick={() => void ctx.callTool("list_folders", {})}
         >
           <span className="flk-kpi-label">Folders</span>
           <span className="flk-kpi-val">{totals.folders_total}</span>
+          <span className="flk-kpi-sub">Swipe files</span>
         </button>
       </div>
 
-      {/* Foreplay-style Compact Brand Table */}
+      {/* Image-4 Brand Chart Cards */}
       {topShops.length > 0 && (
-        <div className="flk-stack" style={{ gap: 4 }}>
+        <div className="flk-stack" style={{ gap: 7 }}>
           <div className="flk-between">
             <span className="flk-section-label">Top Brands</span>
             {totals.shops_total > topShops.length && (
@@ -116,13 +119,13 @@ export function OverviewView({
               </button>
             )}
           </div>
-          <BrandVelocityTable shops={topShops.slice(0, 5)} ctx={ctx} />
+          <BrandCardsGrid shops={topShops.slice(0, 6)} ctx={ctx} />
         </div>
       )}
 
-      {/* Compact Portrait Strip of Top Winning Ads */}
+      {/* Portrait Strip of Top Winning Ads */}
       {topAds && topAds.length > 0 && (
-        <div className="flk-stack" style={{ gap: 6 }}>
+        <div className="flk-stack" style={{ gap: 7 }}>
           <span className="flk-section-label">Top Ads</span>
           <div className="flk-ads-grid">
             {topAds.slice(0, 6).map((ad, idx) => (

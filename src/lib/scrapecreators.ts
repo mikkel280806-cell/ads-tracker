@@ -1,5 +1,8 @@
-import type { Ad, DisplayFormat, MarketCode, MediaType } from "./types";
-import { fetchCompanyActiveAdsViaApify } from "./apify-meta";
+import type { Ad, CarouselCard, DisplayFormat, MarketCode, MediaType } from "./types";
+import {
+  extractAdVersionsFromSnapshot,
+  fetchCompanyActiveAdsViaApify,
+} from "./apify-meta";
 import { dedupeAds } from "./url-parser";
 import {
   cleanLandingUrl,
@@ -129,23 +132,37 @@ export function mapScrapeCreatorsAd(
   const snap = raw?.snapshot || {};
   const cards = Array.isArray(snap.cards) ? snap.cards : [];
   const firstCard = cards.length > 0 ? cards[0] : null;
-  const firstVideo =
-    Array.isArray(snap.videos) && snap.videos.length > 0
-      ? snap.videos[0]
-      : null;
+  const videos = Array.isArray(snap.videos) ? snap.videos : [];
+  const extraVideos = Array.isArray(snap.extra_videos) ? snap.extra_videos : [];
+  const firstVideo = videos.length > 0 ? videos[0] : null;
   const firstImage =
     Array.isArray(snap.images) && snap.images.length > 0
       ? snap.images[0]
       : null;
 
+  const rawFmt =
+    typeof snap.display_format === "string"
+      ? snap.display_format.toUpperCase()
+      : "";
+  const isDco = rawFmt === "DCO" || rawFmt === "DPA";
+  const isCarouselFormat =
+    !isDco &&
+    (rawFmt === "CAROUSEL" || rawFmt === "MULTI_IMAGES" || cards.length > 1);
+
+  const anyVideoObj =
+    videos.find((v: any) => v?.video_hd_url || v?.video_sd_url) ||
+    extraVideos.find((v: any) => v?.video_hd_url || v?.video_sd_url) ||
+    (!isCarouselFormat
+      ? cards.find((c: any) => c?.video_hd_url || c?.video_sd_url)
+      : null);
+
   const videoUrl: string =
-    firstVideo?.video_hd_url ||
-    firstVideo?.video_sd_url ||
-    firstCard?.video_hd_url ||
-    firstCard?.video_sd_url ||
+    anyVideoObj?.video_hd_url ||
+    anyVideoObj?.video_sd_url ||
     "";
 
   const imageUrl: string =
+    anyVideoObj?.video_preview_image_url ||
     firstVideo?.video_preview_image_url ||
     firstCard?.video_preview_image_url ||
     firstImage?.original_image_url ||
@@ -154,16 +171,55 @@ export function mapScrapeCreatorsAd(
     firstCard?.resized_image_url ||
     "";
 
-  const rawFmt =
-    typeof snap.display_format === "string"
-      ? snap.display_format.toUpperCase()
-      : "";
-  const isDco = rawFmt === "DCO" || rawFmt === "DPA";
+  const seenCardMedia = new Set<string>();
+  const extractedCarouselCards: CarouselCard[] = [];
+  if (isCarouselFormat && cards.length >= 2) {
+    for (const c of cards) {
+      const cVid = c.video_hd_url || c.video_sd_url || "";
+      const cImg =
+        c.original_image_url ||
+        c.resized_image_url ||
+        c.video_preview_image_url ||
+        "";
+      const primary = cVid || cImg;
+      if (!primary || seenCardMedia.has(primary)) continue;
+      seenCardMedia.add(primary);
+      extractedCarouselCards.push({
+        media_type: cVid ? "video" : "image",
+        media_url: primary,
+        thumbnail_url: cImg || primary,
+        headline:
+          typeof c.title === "string"
+            ? c.title.replace(/\{\{[^}]+\}\}/g, "").trim() || undefined
+            : undefined,
+        body:
+          typeof c.body === "string"
+            ? c.body.replace(/\{\{[^}]+\}\}/g, "").trim() || undefined
+            : undefined,
+        link_description:
+          typeof (c.link_description || c.caption) === "string"
+            ? String(c.link_description || c.caption)
+                .replace(/\{\{[^}]+\}\}/g, "")
+                .trim() || undefined
+            : undefined,
+        cta_text: typeof c.cta_text === "string" ? c.cta_text.trim() || undefined : undefined,
+        landing_page_url: c.link_url
+          ? cleanLandingUrl(c.link_url) || c.link_url
+          : undefined,
+      });
+      if (extractedCarouselCards.length >= 10) break;
+    }
+  }
+  const carouselCards =
+    extractedCarouselCards.length >= 2 ? extractedCarouselCards : undefined;
+  const adVersions = !carouselCards
+    ? extractAdVersionsFromSnapshot(snap)
+    : undefined;
 
-  const mediaType: MediaType = videoUrl
-    ? "video"
-    : !isDco && (rawFmt === "CAROUSEL" || rawFmt === "MULTI_IMAGES" || cards.length > 1)
-      ? "carousel"
+  const mediaType: MediaType = carouselCards
+    ? "carousel"
+    : videoUrl
+      ? "video"
       : "image";
 
   const displayFormat = mapDisplayFormat(
@@ -271,6 +327,9 @@ export function mapScrapeCreatorsAd(
     media_url: videoUrl || imageUrl || matchedFallback || "",
     thumbnail_url: imageUrl || matchedFallback || videoUrl || "",
     fallback_image_url: matchedFallback,
+    carousel_cards: carouselCards,
+    ad_versions: adVersions,
+    ad_versions_checked: true,
     aspect_ratio: mediaType === "video" ? "3:4" : "1:1",
     primary_text: primaryText,
     extracted_hook: hook,

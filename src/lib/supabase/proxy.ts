@@ -9,8 +9,11 @@ import {
 } from "./config";
 import {
   extractHostnameFromRequest,
+  hasLoggedInCookie,
   hasReturningUserCookie,
   isLocalHostname,
+  LOGGED_IN_COOKIE,
+  setLoggedInCookie,
   setReturningUserCookie,
 } from "./returning";
 
@@ -21,6 +24,7 @@ const EXACT_PUBLIC_PATHS = new Set([
   "/robots.txt",
   "/icon.png",
   "/favicon.ico",
+  "/sw.js",
 ]);
 
 const PREFIX_PUBLIC_PATHS = [
@@ -54,7 +58,8 @@ export function shouldBypassSupabaseProxy(pathname: string): boolean {
     pathname === "/manifest.webmanifest" ||
     pathname === "/robots.txt" ||
     pathname === "/icon.png" ||
-    pathname === "/favicon.ico"
+    pathname === "/favicon.ico" ||
+    pathname === "/sw.js"
   ) {
     return true;
   }
@@ -137,9 +142,19 @@ export async function updateSupabaseSession(
     }
   }
 
-  // Stamp the shared `.tryflake.com` returning-user cookie on authenticated sessions
-  if (isAuthenticated && !hasReturningUserCookie(request)) {
-    setReturningUserCookie(supabaseResponse, request);
+  const hadStaleLoggedInCookie =
+    !isAuthenticated && request.cookies.get(LOGGED_IN_COOKIE)?.value === "1";
+
+  // Stamp the shared `.tryflake.com` cookies on authenticated sessions, or clear active login flag if expired
+  if (isAuthenticated) {
+    if (!hasReturningUserCookie(request)) {
+      setReturningUserCookie(supabaseResponse, request);
+    }
+    if (!hasLoggedInCookie(request)) {
+      setLoggedInCookie(supabaseResponse, request, true);
+    }
+  } else if (hadStaleLoggedInCookie) {
+    setLoggedInCookie(supabaseResponse, request, false);
   }
 
   // Already logged in and visiting /login -> bounce straight into Flake
@@ -156,6 +171,9 @@ export async function updateSupabaseSession(
     }
     if (!hasReturningUserCookie(request)) {
       setReturningUserCookie(redirectResponse, request);
+    }
+    if (!hasLoggedInCookie(request)) {
+      setLoggedInCookie(redirectResponse, request, true);
     }
     return redirectResponse;
   }
@@ -188,6 +206,9 @@ export async function updateSupabaseSession(
       for (const cookie of supabaseResponse.cookies.getAll()) {
         redirectResponse.cookies.set(cookie);
       }
+      if (hadStaleLoggedInCookie) {
+        setLoggedInCookie(redirectResponse, request, false);
+      }
       return redirectResponse;
     }
 
@@ -202,6 +223,9 @@ export async function updateSupabaseSession(
     const redirectResponse = NextResponse.redirect(loginUrl, 307);
     for (const cookie of supabaseResponse.cookies.getAll()) {
       redirectResponse.cookies.set(cookie);
+    }
+    if (hadStaleLoggedInCookie) {
+      setLoggedInCookie(redirectResponse, request, false);
     }
     return redirectResponse;
   }
