@@ -12,7 +12,7 @@ import {
   FastForward,
   Heart,
   Info,
-  Pause,
+  Play,
   Plus,
   Send,
   Sparkles,
@@ -65,6 +65,30 @@ function formatCompactCount(num: number): string {
   return String(Math.round(num));
 }
 
+function toR2MediaProxyUrl(url?: string | null, nonce = 0): string | null {
+  const clean = (url || "").trim();
+  if (!clean) return null;
+  const match = clean.match(
+    /^https?:\/\/[^/]+\.r2\.dev\/((?:ads|brands|uploads)\/[^?#]+)/i
+  );
+  if (!match?.[1]) return null;
+  let key = match[1];
+  try {
+    key = decodeURIComponent(key);
+  } catch {
+    // keep raw key
+  }
+  return `/api/r2-media?key=${encodeURIComponent(key)}${nonce > 0 ? `&r=${nonce}` : ""}`;
+}
+
+function formatScrubTime(sec: number): string {
+  if (!Number.isFinite(sec) || sec < 0) return "0:00";
+  const whole = Math.floor(sec);
+  const mins = Math.floor(whole / 60);
+  const rem = whole % 60;
+  return `${mins}:${rem.toString().padStart(2, "0")}`;
+}
+
 function getPosterCandidates(ad: Ad, slideIdx: number): string[] {
   const carousel =
     Array.isArray(ad.carousel_cards) && ad.carousel_cards.length >= 2
@@ -87,10 +111,14 @@ function getPosterCandidates(ad: Ad, slideIdx: number): string[] {
   pushUnique(ad.media_url);
   pushUnique(ad.fallback_image_url);
 
-  // Interleave direct URLs with same-origin /api/media-proxy fallbacks so transient
-  // cross-origin / mobile HTTP2 hiccups recover automatically instead of showing [?].
+  // Route .r2.dev posters through /api/r2-media first (zero r2.dev 429 limits),
+  // then direct URL and /api/media-proxy fallback.
   const candidates: string[] = [];
   for (const url of raw) {
+    const r2Poster = toR2MediaProxyUrl(url);
+    if (r2Poster) {
+      candidates.push(r2Poster);
+    }
     candidates.push(url);
     if (url.startsWith("https://") || url.startsWith("http://")) {
       candidates.push(`/api/media-proxy?url=${encodeURIComponent(url)}`);
@@ -112,6 +140,7 @@ interface ReelSlideProps {
   isPausedByOverlay: boolean;
   onTogglePlayPause: () => void;
   onDoubleTapLike: (ad: Ad) => void;
+  onFastForwardChange: (active: boolean) => void;
   onToggleFavorite: (ad: Ad) => void;
   onOpenSaveSheet: (ad: Ad) => void;
   onOpenAiSheet: (ad: Ad) => void;
@@ -135,6 +164,7 @@ const ReelSlide = React.memo(function ReelSlide({
   isPausedByOverlay,
   onTogglePlayPause,
   onDoubleTapLike,
+  onFastForwardChange,
   onToggleFavorite,
   onOpenSaveSheet,
   onOpenAiSheet,
@@ -147,14 +177,23 @@ const ReelSlide = React.memo(function ReelSlide({
   const [slideIdx, setSlideIdx] = useState(0);
   const [videoFailed, setVideoFailed] = useState(false);
   const [videoRetry, setVideoRetry] = useState(0);
+  const [reloadNonce, setReloadNonce] = useState(0);
   const [videoReady, setVideoReady] = useState(false);
   const [isBuffering, setIsBuffering] = useState(false);
   const [posterCandidateIdx, setPosterCandidateIdx] = useState(0);
   const [posterLoaded, setPosterLoaded] = useState(false);
-  const [isTallMedia, setIsTallMedia] = useState(ad.aspect_ratio === "9:16");
-  const [heartBurst, setHeartBurst] = useState(false);
+  const [isTallMedia, setIsTallMedia] = useState(
+    ad.aspect_ratio !== "1:1"
+  );
+  const [heartBurst, setHeartBurst] = useState<{
+    id: number;
+    x: number;
+    y: number;
+  } | null>(null);
   const [logoFailed, setLogoFailed] = useState(false);
   const [isFastForwarding, setIsFastForwarding] = useState(false);
+  const [isScrubbing, setIsScrubbing] = useState(false);
+  const [scrubTimeLabel, setScrubTimeLabel] = useState<string>("");
 
   const resolvedLogoUrl = (brand?.logo_url || ad.brand_logo_url || "").trim();
   const canShowLogo =
@@ -171,6 +210,8 @@ const ReelSlide = React.memo(function ReelSlide({
   const singleTapTimerRef = useRef<number | null>(null);
   const heartBurstTimerRef = useRef<number | null>(null);
   const hold2xTimerRef = useRef<number | null>(null);
+  const retryTimerRef = useRef<number | null>(null);
+  const lastProgressEmitRef = useRef(0);
   const pointerStartRef = useRef<{ x: number; y: number } | null>(null);
   const suppressNextClickUntilRef = useRef<number>(0);
 
@@ -189,7 +230,8 @@ const ReelSlide = React.memo(function ReelSlide({
       }
     }
     setIsFastForwarding(false);
-  }, []);
+    onFastForwardChange(false);
+  }, [onFastForwardChange]);
 
   const carousel =
     Array.isArray(ad.carousel_cards) && ad.carousel_cards.length >= 2
@@ -198,7 +240,8 @@ const ReelSlide = React.memo(function ReelSlide({
   const safeSlideIdx = carousel ? Math.min(slideIdx, carousel.length - 1) : 0;
   const activeSlide = carousel ? carousel[safeSlideIdx] : null;
   const activeMediaUrl = activeSlide ? activeSlide.media_url : ad.media_url;
-  const isVideo = isVideoMediaUrl(activeMediaUrl) && !videoFailed;
+  const isVideoSlide = isVideoMediaUrl(activeMediaUrl);
+  const isVideo = isVideoSlide && !videoFailed;
   const posterCandidates = useMemo(
     () => getPosterCandidates(ad, safeSlideIdx),
     [ad, safeSlideIdx]
@@ -207,10 +250,21 @@ const ReelSlide = React.memo(function ReelSlide({
     posterCandidateIdx < posterCandidates.length
       ? posterCandidates[posterCandidateIdx]
       : "";
+  const videoSources = useMemo(() => {
+    if (!activeMediaUrl || !isVideoSlide) return [];
+    const r2Primary = toR2MediaProxyUrl(activeMediaUrl, reloadNonce);
+    const directRetry = `${activeMediaUrl}${activeMediaUrl.includes("?") ? "&" : "?"}r=${reloadNonce + 1}`;
+    const r2Backup = toR2MediaProxyUrl(activeMediaUrl, reloadNonce + 2);
+    const list: string[] = [];
+    if (r2Primary) list.push(r2Primary);
+    list.push(r2Primary ? directRetry : reloadNonce > 0 ? directRetry : activeMediaUrl);
+    if (r2Backup) list.push(r2Backup);
+    else list.push(`${activeMediaUrl}${activeMediaUrl.includes("?") ? "&" : "?"}r=${reloadNonce + 2}`);
+    return list;
+  }, [activeMediaUrl, isVideoSlide, reloadNonce]);
   const effectiveVideoUrl =
-    videoRetry > 0 && activeMediaUrl
-      ? `${activeMediaUrl}${activeMediaUrl.includes("?") ? "&" : "?"}r=${videoRetry}`
-      : activeMediaUrl;
+    videoSources[Math.min(videoRetry, Math.max(0, videoSources.length - 1))] ||
+    activeMediaUrl;
 
   const notifyMediaReady = useCallback(() => {
     if (reportedReadyRef.current) return;
@@ -366,29 +420,127 @@ const ReelSlide = React.memo(function ReelSlide({
       if (hold2xTimerRef.current !== null) {
         window.clearTimeout(hold2xTimerRef.current);
       }
+      if (retryTimerRef.current !== null) {
+        window.clearTimeout(retryTimerRef.current);
+      }
     };
   }, []);
 
-  const handleStageTap = () => {
+  // Automatic stall recovery: if an active video hasn't decoded a frame within 6.5s, advance to next source
+  useEffect(() => {
+    if (
+      !isActive ||
+      !isVideoSlide ||
+      !shouldMountVideo ||
+      isPaused ||
+      isPausedByOverlay ||
+      videoReady ||
+      videoFailed
+    ) {
+      return;
+    }
+    const maxRetry = Math.max(0, videoSources.length - 1);
+    if (videoRetry >= maxRetry) return;
+    const timer = window.setTimeout(() => {
+      setVideoReady(false);
+      setIsBuffering(true);
+      setVideoRetry((r) => (r < maxRetry ? r + 1 : r));
+    }, 6500);
+    return () => window.clearTimeout(timer);
+  }, [
+    isActive,
+    isVideoSlide,
+    shouldMountVideo,
+    isPaused,
+    isPausedByOverlay,
+    videoReady,
+    videoFailed,
+    videoRetry,
+    videoSources.length,
+  ]);
+
+  // Global safety release for 2x hold so releasing outside the container never gets stuck
+  useEffect(() => {
+    if (!isFastForwarding) return;
+    const handleRelease = () => {
+      suppressNextClickUntilRef.current = Date.now() + 260;
+      stopFastForward();
+    };
+    window.addEventListener("pointerup", handleRelease, { passive: true });
+    window.addEventListener("pointercancel", handleRelease, { passive: true });
+    window.addEventListener("touchend", handleRelease, { passive: true });
+    window.addEventListener("blur", handleRelease);
+    return () => {
+      window.removeEventListener("pointerup", handleRelease);
+      window.removeEventListener("pointercancel", handleRelease);
+      window.removeEventListener("touchend", handleRelease);
+      window.removeEventListener("blur", handleRelease);
+    };
+  }, [isFastForwarding, stopFastForward]);
+
+  // 60/120fps rAF progress bar updates (zero React re-renders during playback)
+  useEffect(() => {
+    if (
+      !isActive ||
+      !isVideo ||
+      !shouldMountVideo ||
+      !videoReady ||
+      isPaused ||
+      isPausedByOverlay
+    ) {
+      return;
+    }
+    let rafId = 0;
+    const tick = () => {
+      const vid = videoRef.current;
+      if (vid && vid.duration > 0 && !isScrubbingRef.current) {
+        const ratio = Math.min(1, Math.max(0, vid.currentTime / vid.duration));
+        if (progressBarRef.current) {
+          progressBarRef.current.style.transform = `scaleX(${ratio})`;
+        }
+        const now = performance.now();
+        if (now - lastProgressEmitRef.current >= 450) {
+          lastProgressEmitRef.current = now;
+          onProgress(ratio);
+        }
+      }
+      rafId = window.requestAnimationFrame(tick);
+    };
+    rafId = window.requestAnimationFrame(tick);
+    return () => window.cancelAnimationFrame(rafId);
+  }, [
+    isActive,
+    isVideo,
+    shouldMountVideo,
+    videoReady,
+    isPaused,
+    isPausedByOverlay,
+    onProgress,
+  ]);
+
+  const handleStageTap = (e: React.MouseEvent<HTMLDivElement>) => {
     if (Date.now() < suppressNextClickUntilRef.current) {
       return;
     }
     const now = Date.now();
-    if (now - lastTapAtRef.current < 270) {
+    if (now - lastTapAtRef.current < 240) {
       if (singleTapTimerRef.current) {
         window.clearTimeout(singleTapTimerRef.current);
         singleTapTimerRef.current = null;
       }
       lastTapAtRef.current = 0;
+      const rect = e.currentTarget.getBoundingClientRect();
+      const tapX = e.clientX > 0 ? e.clientX - rect.left : rect.width / 2;
+      const tapY = e.clientY > 0 ? e.clientY - rect.top : rect.height / 2;
       onDoubleTapLike(ad);
-      setHeartBurst(true);
+      setHeartBurst({ id: now, x: tapX, y: tapY });
       if (heartBurstTimerRef.current) {
         window.clearTimeout(heartBurstTimerRef.current);
       }
       heartBurstTimerRef.current = window.setTimeout(() => {
-        setHeartBurst(false);
+        setHeartBurst(null);
         heartBurstTimerRef.current = null;
-      }, 620);
+      }, 640);
       return;
     }
 
@@ -399,7 +551,7 @@ const ReelSlide = React.memo(function ReelSlide({
     singleTapTimerRef.current = window.setTimeout(() => {
       onTogglePlayPause();
       singleTapTimerRef.current = null;
-    }, 230);
+    }, 180);
   };
 
   const seekVideoFromClientX = useCallback((clientX: number) => {
@@ -410,10 +562,14 @@ const ReelSlide = React.memo(function ReelSlide({
     if (rect.width <= 0) return;
     const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
     try {
-      vid.currentTime = ratio * vid.duration;
+      const targetTime = ratio * vid.duration;
+      vid.currentTime = targetTime;
       if (progressBarRef.current) {
         progressBarRef.current.style.transform = `scaleX(${ratio})`;
       }
+      setScrubTimeLabel(
+        `${formatScrubTime(targetTime)} / ${formatScrubTime(vid.duration)}`
+      );
     } catch {
       // ignore seek before ready
     }
@@ -454,7 +610,7 @@ const ReelSlide = React.memo(function ReelSlide({
       data-reel-index={index}
       data-reel-active={isActive ? "true" : undefined}
       aria-label={ad.headline || ad.brand_name}
-      className="relative h-[100dvh] w-full shrink-0 snap-start snap-always overflow-hidden bg-black"
+      className="reel-slide relative h-[100dvh] w-full shrink-0 snap-start snap-always overflow-hidden bg-black"
     >
       {/* Interactive Media Canvas */}
       <div
@@ -463,7 +619,8 @@ const ReelSlide = React.memo(function ReelSlide({
         onPointerDown={(e) => {
           if (!isActive || !isVideo || isPaused || isPausedByOverlay) return;
           const rect = e.currentTarget.getBoundingClientRect();
-          if (e.clientX < rect.left + rect.width * 0.65) return;
+          const relX = (e.clientX - rect.left) / Math.max(1, rect.width);
+          if (relX < 0.7 && relX > 0.25) return;
           pointerStartRef.current = { x: e.clientX, y: e.clientY };
           if (hold2xTimerRef.current !== null) {
             window.clearTimeout(hold2xTimerRef.current);
@@ -482,15 +639,19 @@ const ReelSlide = React.memo(function ReelSlide({
                 // ignore rate error
               }
             }
+            if (typeof navigator !== "undefined" && typeof navigator.vibrate === "function") {
+              navigator.vibrate(10);
+            }
             suppressNextClickUntilRef.current = Date.now() + 10_000;
             setIsFastForwarding(true);
-          }, 220);
+            onFastForwardChange(true);
+          }, 180);
         }}
         onPointerMove={(e) => {
           if (!pointerStartRef.current || hold2xTimerRef.current === null) return;
           const dx = Math.abs(e.clientX - pointerStartRef.current.x);
           const dy = Math.abs(e.clientY - pointerStartRef.current.y);
-          if (dx > 14 || dy > 14) {
+          if (dx > 18 || dy > 18) {
             window.clearTimeout(hold2xTimerRef.current);
             hold2xTimerRef.current = null;
             pointerStartRef.current = null;
@@ -514,26 +675,17 @@ const ReelSlide = React.memo(function ReelSlide({
           }
           stopFastForward();
         }}
-        className="relative flex h-full w-full cursor-pointer touch-pan-y select-none items-center justify-center bg-black"
+        className="reel-touch-surface relative flex h-full w-full cursor-pointer items-center justify-center bg-black"
       >
-        {/* Blurred ambient backdrop for square / landscape ads (active slide only for 60fps scroll) */}
-        {isActive && !isTallMedia && posterUrl && posterLoaded && (
-          <>
-            {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img
-              src={posterUrl}
-              alt=""
-              aria-hidden="true"
-              onError={(e) => {
-                e.currentTarget.style.display = "none";
-              }}
-              className="pointer-events-none absolute inset-0 h-full w-full scale-110 object-cover opacity-40 blur-xl"
-            />
-            <div className="pointer-events-none absolute inset-0 bg-black/35" />
-          </>
+        {/* Lightweight ambient vignette for square / landscape ads (zero GPU blur cost) */}
+        {isActive && !isTallMedia && (
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_50%_45%,rgba(255,255,255,0.06)_0%,rgba(0,0,0,0.92)_75%)]"
+          />
         )}
 
-        {/* Backing Poster Image (auto-retries via proxy & fallback; never shows raw broken [?] icon) */}
+        {/* Backing Poster Image (auto-retries via R2 presign & proxy fallback) */}
         {posterUrl && (
           /* eslint-disable-next-line @next/next/no-img-element */
           <img
@@ -541,11 +693,12 @@ const ReelSlide = React.memo(function ReelSlide({
             src={posterUrl}
             alt=""
             decoding="async"
+            fetchPriority={isActive ? "high" : "low"}
             onLoad={(e) => {
               const img = e.currentTarget;
               setPosterLoaded(true);
               if (img.naturalWidth > 0 && img.naturalHeight > 0) {
-                setIsTallMedia(img.naturalWidth / img.naturalHeight <= 0.78);
+                setIsTallMedia(img.naturalWidth / img.naturalHeight <= 0.82);
               }
             }}
             onError={() => {
@@ -566,7 +719,7 @@ const ReelSlide = React.memo(function ReelSlide({
           />
         )}
 
-        {/* Foreground Video (pre-buffered ahead of swipe, auto-retries once on transient error) */}
+        {/* Foreground Video (pre-buffered ahead of swipe, auto-retries via presign + backoff) */}
         {isVideo && shouldMountVideo ? (
           <video
             ref={videoRef}
@@ -580,7 +733,7 @@ const ReelSlide = React.memo(function ReelSlide({
             onLoadedMetadata={(e) => {
               const v = e.currentTarget;
               if (v.videoWidth > 0 && v.videoHeight > 0) {
-                setIsTallMedia(v.videoWidth / v.videoHeight <= 0.78);
+                setIsTallMedia(v.videoWidth / v.videoHeight <= 0.82);
               }
             }}
             onLoadedData={() => {
@@ -616,8 +769,19 @@ const ReelSlide = React.memo(function ReelSlide({
               }
             }}
             onError={() => {
-              if (videoRetry < 1) {
-                setVideoRetry((r) => r + 1);
+              if (retryTimerRef.current !== null) {
+                window.clearTimeout(retryTimerRef.current);
+                retryTimerRef.current = null;
+              }
+              const maxRetry = Math.max(0, videoSources.length - 1);
+              if (videoRetry < maxRetry) {
+                const delayMs = videoRetry === 0 ? 350 : 1100;
+                setIsBuffering(true);
+                retryTimerRef.current = window.setTimeout(() => {
+                  retryTimerRef.current = null;
+                  setVideoReady(false);
+                  setVideoRetry((r) => (r < maxRetry ? r + 1 : r));
+                }, delayMs);
               } else {
                 setVideoFailed(true);
                 setIsBuffering(false);
@@ -632,9 +796,9 @@ const ReelSlide = React.memo(function ReelSlide({
                 : "max-h-[82dvh] w-full object-contain"
             }`}
           />
-        ) : !posterUrl ? (
-          <div className="relative z-[1] flex max-w-[280px] flex-col items-center gap-3 px-6 text-center text-white/75">
-            <span className="text-[13px] font-medium text-white/85">
+        ) : videoFailed || (!isVideoSlide && !posterUrl) ? (
+          <div className="relative z-[3] flex max-w-[280px] flex-col items-center gap-3 rounded-2xl bg-black/65 px-5 py-4 text-center text-white/85 backdrop-blur-md">
+            <span className="text-[13px] font-medium text-white/90">
               {ad.headline || ad.brand_name}
             </span>
             <button
@@ -642,50 +806,59 @@ const ReelSlide = React.memo(function ReelSlide({
               data-no-glass="true"
               onClick={(e) => {
                 e.stopPropagation();
+                if (retryTimerRef.current !== null) {
+                  window.clearTimeout(retryTimerRef.current);
+                  retryTimerRef.current = null;
+                }
+                setReloadNonce((n) => n + 1);
                 setPosterCandidateIdx(0);
                 setPosterLoaded(false);
                 setVideoFailed(false);
                 setVideoRetry(0);
+                setVideoReady(false);
+                setIsBuffering(true);
               }}
-              className="rounded-full border border-white/20 bg-white/10 px-4 py-1.5 text-[12px] font-semibold text-white active:scale-95"
+              className="rounded-full border border-white/25 bg-white/15 px-4 py-1.5 text-[12px] font-semibold text-white active:scale-95"
             >
-              Indlæs igen
+              Prøv igen
             </button>
           </div>
         ) : null}
 
-        {/* Paused Indicator Pill (top-left under close button, matching reference) */}
+        {/* Subtle Buffering Spinner while active video is loading */}
+        {isActive && isVideoSlide && !videoReady && !videoFailed && !isPaused && !isPausedByOverlay && (
+          <div className="pointer-events-none absolute inset-0 z-[3] flex items-center justify-center">
+            <span className="h-8 w-8 animate-spin rounded-full border-2 border-white/25 border-t-white/90" />
+          </div>
+        )}
+
+        {/* Center Play Indicator when Paused (native Instagram/TikTok style) */}
         {isActive && isPaused && (
-          <div
-            className="pointer-events-none absolute left-4 z-20 flex flex-col items-center gap-1"
-            style={{ top: "calc(max(0.75rem, env(safe-area-inset-top)) + 3.5rem)" }}
-          >
-            <div className="flex h-10 w-10 items-center justify-center rounded-full border border-white/15 bg-black/45 text-white backdrop-blur-md">
-              <Pause className="h-4 w-4 fill-white text-white" />
+          <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center">
+            <div className="flex h-14 w-14 items-center justify-center rounded-full border border-white/15 bg-black/45 text-white shadow-xl backdrop-blur-md">
+              <Play className="ml-0.5 h-6 w-6 fill-white text-white" />
             </div>
-            <span className="text-[11px] font-medium text-white/90 drop-shadow">
-              Pause
-            </span>
           </div>
         )}
 
-        {/* 2x Speed Pill Indicator (Instagram Reels hold right side) */}
+        {/* Clean 2x Speed Pill Indicator (positioned cleanly near bottom during unobstructed 2x hold) */}
         {isActive && isFastForwarding && !isPaused && !isPausedByOverlay && (
-          <div
-            className="pointer-events-none absolute inset-x-0 z-30 flex justify-center"
-            style={{ top: "calc(max(0.75rem, env(safe-area-inset-top)) + 3.5rem)" }}
-          >
-            <span className="inline-flex items-center gap-1.5 rounded-full border border-white/20 bg-black/60 px-3 py-1 text-[12px] font-bold text-white shadow-lg backdrop-blur-md">
+          <div className="pointer-events-none absolute inset-x-0 bottom-[calc(max(1.375rem,env(safe-area-inset-bottom,0px)+10px)+78px)] z-30 flex justify-center lg:bottom-10">
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-white/20 bg-black/65 px-3.5 py-1.5 text-[12px] font-semibold text-white shadow-lg backdrop-blur-md">
               <FastForward className="h-3.5 w-3.5 fill-white text-white" />
-              <span>2x</span>
+              <span>2x speed</span>
             </span>
           </div>
         )}
 
-        {/* Double-Tap Heart Burst */}
+        {/* Double-Tap Heart Burst at Exact Tap Coordinates */}
         {heartBurst && (
-          <div className="pointer-events-none absolute inset-0 z-30 flex items-center justify-center">
-            <Heart className="h-20 w-20 animate-ping fill-[#FF3040] text-[#FF3040] opacity-90" />
+          <div
+            key={heartBurst.id}
+            className="animate-reel-heart pointer-events-none absolute z-30"
+            style={{ left: heartBurst.x, top: heartBurst.y }}
+          >
+            <Heart className="h-20 w-20 fill-[#FF3040] text-[#FF3040] drop-shadow-[0_6px_18px_rgba(255,48,64,0.45)]" />
           </div>
         )}
       </div>
@@ -730,8 +903,12 @@ const ReelSlide = React.memo(function ReelSlide({
         </>
       )}
 
-      {/* Right Vertical Action Stack — Instagram Reels style (Like, Save, DM, Details, Brand Avatar) */}
-      <div className="absolute right-3 bottom-[calc(max(1.375rem,env(safe-area-inset-bottom,0px)+10px)+72px)] z-20 flex flex-col items-center gap-3.5 lg:bottom-8 lg:right-3.5 lg:gap-5">
+      {/* Right Vertical Action Stack — fades out cleanly during 2x hold */}
+      <div
+        className={`absolute right-3 bottom-[calc(max(1.375rem,env(safe-area-inset-bottom,0px)+10px)+72px)] z-20 flex flex-col items-center gap-3.5 transition-opacity duration-150 lg:bottom-8 lg:right-3.5 lg:gap-5 ${
+          isFastForwarding ? "pointer-events-none opacity-0" : "opacity-100"
+        }`}
+      >
         {/* Like */}
         <button
           type="button"
@@ -838,8 +1015,12 @@ const ReelSlide = React.memo(function ReelSlide({
         </button>
       </div>
 
-      {/* Bottom-Left Metadata Overlay — Compact Instagram Reels Layout + "Why this ad worked" on Top */}
-      <div className="pointer-events-none absolute inset-x-0 bottom-0 z-10 bg-gradient-to-t from-black/82 via-black/32 to-transparent pb-[calc(max(1.375rem,env(safe-area-inset-bottom,0px)+10px)+70px)] pt-20 lg:pb-6">
+      {/* Bottom-Left Metadata Overlay — fades out cleanly during 2x hold */}
+      <div
+        className={`pointer-events-none absolute inset-x-0 bottom-0 z-10 bg-gradient-to-t from-black/82 via-black/32 to-transparent pb-[calc(max(1.375rem,env(safe-area-inset-bottom,0px)+10px)+70px)] pt-20 transition-opacity duration-150 lg:pb-6 ${
+          isFastForwarding ? "opacity-0" : "opacity-100"
+        }`}
+      >
         <div className="pl-4 pr-[4.5rem]">
           {/* Why this ad worked — Compact Glass Pill on Top Above Brand Name */}
           <button
@@ -898,19 +1079,19 @@ const ReelSlide = React.memo(function ReelSlide({
           </div>
 
           <div className="mt-1.5 flex items-center gap-1.5 overflow-hidden">
-            <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-white/15 bg-black/55 px-2 py-0.5 text-[11px] font-medium text-white/95 backdrop-blur-md">
+            <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-white/15 bg-black/55 px-2 py-0.5 text-[11px] font-medium text-white/95">
               <Eye className="h-3 w-3 shrink-0 text-white" />
               <span>
                 {formattedImpressions} · {activeDays}d
               </span>
             </span>
 
-            <span className="inline-flex max-w-[155px] items-center truncate rounded-full border border-white/15 bg-black/55 px-2 py-0.5 text-[11px] font-medium text-white/95 backdrop-blur-md">
+            <span className="inline-flex max-w-[155px] items-center truncate rounded-full border border-white/15 bg-black/55 px-2 py-0.5 text-[11px] font-medium text-white/95">
               {categoryTag}
             </span>
 
             {seasonalSale && (
-              <span className="inline-flex shrink-0 items-center rounded-full border border-[#FDE68A]/45 bg-[#FEF3C7]/20 px-2 py-0.5 text-[11px] font-semibold text-[#FDE68A] backdrop-blur-md">
+              <span className="inline-flex shrink-0 items-center rounded-full border border-[#FDE68A]/45 bg-[#FEF3C7]/20 px-2 py-0.5 text-[11px] font-semibold text-[#FDE68A]">
                 {seasonalSale}
               </span>
             )}
@@ -918,29 +1099,47 @@ const ReelSlide = React.memo(function ReelSlide({
         </div>
       </div>
 
-      {/* Raised Playtime / Scrub Progress Bar (100% visible above the Instagram floating nav bar) */}
-      {isVideo && (
+      {/* Raised Playtime / Scrub Progress Bar (60fps + timestamp pill while dragging) */}
+      {isVideoSlide && (
         <div
           ref={scrubTrackRef}
           onClick={(e) => e.stopPropagation()}
           onPointerDown={(e) => {
             e.stopPropagation();
+            e.currentTarget.setPointerCapture(e.pointerId);
             isScrubbingRef.current = true;
+            setIsScrubbing(true);
             seekVideoFromClientX(e.clientX);
           }}
           onPointerMove={(e) => {
             if (!isScrubbingRef.current) return;
             seekVideoFromClientX(e.clientX);
           }}
-          onPointerUp={() => {
+          onPointerUp={(e) => {
+            if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+              e.currentTarget.releasePointerCapture(e.pointerId);
+            }
             isScrubbingRef.current = false;
+            setIsScrubbing(false);
           }}
           onPointerCancel={() => {
             isScrubbingRef.current = false;
+            setIsScrubbing(false);
           }}
-          className="absolute inset-x-3 bottom-[calc(max(1.375rem,env(safe-area-inset-bottom,0px)+10px)+56px)] z-20 cursor-pointer py-2 lg:inset-x-0 lg:bottom-2"
+          className="absolute inset-x-3 bottom-[calc(max(1.375rem,env(safe-area-inset-bottom,0px)+10px)+56px)] z-20 cursor-pointer py-2.5 lg:inset-x-0 lg:bottom-2"
         >
-          <div className="h-[3px] w-full overflow-hidden rounded-full bg-white/25 lg:rounded-none">
+          {isScrubbing && scrubTimeLabel && (
+            <div className="pointer-events-none mb-2 flex justify-center">
+              <span className="rounded-full border border-white/15 bg-black/75 px-2.5 py-0.5 font-mono-num text-[11px] font-semibold text-white backdrop-blur-md">
+                {scrubTimeLabel}
+              </span>
+            </div>
+          )}
+          <div
+            className={`w-full overflow-hidden rounded-full bg-white/25 transition-[height] duration-100 lg:rounded-none ${
+              isScrubbing ? "h-[6px]" : "h-[3px]"
+            }`}
+          >
             {isActive && isBuffering && !isPaused ? (
               <div className="h-full w-1/2 animate-pulse bg-white/85" />
             ) : (
@@ -976,10 +1175,10 @@ export function AdReelsView({
   const [activeIndex, setActiveIndex] = useState(0);
   const [renderedCount, setRenderedCount] = useState(INITIAL_WINDOW);
   const [activeReadyIdx, setActiveReadyIdx] = useState<number>(-1);
-  const [nextReadyIdx, setNextReadyIdx] = useState<number>(-1);
   const [isConstrained] = useState<boolean>(() => isConstrainedNetwork());
   const [isMuted, setIsMuted] = useState(true);
   const [isPaused, setIsPaused] = useState(false);
+  const [isFastForwardOverlay, setIsFastForwardOverlay] = useState(false);
   const [folderSheetAdId, setFolderSheetAdId] = useState<string | null>(null);
   const [aiSheetAdId, setAiSheetAdId] = useState<string | null>(null);
   const [dmShareAdId, setDmShareAdId] = useState<string | null>(null);
@@ -988,6 +1187,7 @@ export function AdReelsView({
   const sessionSeenIdsRef = useRef<Set<string>>(new Set());
   const swipesSinceRerankRef = useRef(0);
   const rerankTimerRef = useRef<number | null>(null);
+  const dwellFlushTimerRef = useRef<number | null>(null);
   const dwellStartRef = useRef<number>(0);
   const activeVideoProgressRef = useRef(0);
   const engagedCurrentRef = useRef(false);
@@ -1016,7 +1216,6 @@ export function AdReelsView({
   });
 
   const sessionSeedRef = useRef<number>(initialSeed);
-  const [tasteProfile, setTasteProfile] = useState<ReelsTasteProfile>(initialProfile);
   const tasteProfileRef = useRef<ReelsTasteProfile>(initialProfile);
 
   // Ordered sequence of ad IDs for the active Reels tab (preserves scroll/feed stability when an ad's favorite/boards update)
@@ -1045,15 +1244,10 @@ export function AdReelsView({
   const feedAdsRef = useRef<Ad[]>(feedAds);
 
   useEffect(() => {
-    tasteProfileRef.current = tasteProfile;
-  }, [tasteProfile]);
-
-  useEffect(() => {
     feedAdsRef.current = feedAds;
   }, [feedAds]);
 
   useEffect(() => {
-    sessionSeedRef.current = Math.floor(Math.random() * 1_000_000) + 1;
     dwellStartRef.current = Date.now();
   }, []);
 
@@ -1088,6 +1282,13 @@ export function AdReelsView({
     const root = scrollContainerRef.current;
     if (!root) return;
     const videos = Array.from(root.querySelectorAll<HTMLVideoElement>("video"));
+    // Fast-path: if all mounted videos are already unlocked & active is unmuted, do zero DOM/play work
+    const needsWork = videos.some((vid) => {
+      const isSlideActive = vid.closest("article")?.getAttribute("data-reel-active") === "true";
+      if (isSlideActive) return vid.muted || vid.dataset.audioUnlocked !== "1";
+      return vid.dataset.audioUnlocked !== "1";
+    });
+    if (!needsWork) return;
     for (const vid of videos) {
       const article = vid.closest("article");
       const isSlideActive = article?.getAttribute("data-reel-active") === "true";
@@ -1157,7 +1358,6 @@ export function AdReelsView({
         sessionSeenIdsRef.current
       );
       tasteProfileRef.current = nextProfile;
-      setTasteProfile(nextProfile);
 
       if (type === "like" || type === "save" || type === "inspect" || type === "share") {
         engagedCurrentRef.current = true;
@@ -1211,6 +1411,9 @@ export function AdReelsView({
       if (rerankTimerRef.current !== null) {
         window.clearTimeout(rerankTimerRef.current);
       }
+      if (dwellFlushTimerRef.current !== null) {
+        window.clearTimeout(dwellFlushTimerRef.current);
+      }
     };
   }, []);
 
@@ -1232,26 +1435,45 @@ export function AdReelsView({
         signal = "skip";
       }
 
-      if (signal) {
-        const nextProfile = recordReelsInteraction(
-          tasteProfileRef.current,
-          leavingAd,
-          brandById.get(leavingAd.brand_id),
-          signal,
-          sessionSeenIdsRef.current
-        );
-        tasteProfileRef.current = nextProfile;
-        if (!isClosing) {
-          setTasteProfile(nextProfile);
-        }
-      }
-
       if (isClosing) {
+        if (dwellFlushTimerRef.current !== null) {
+          window.clearTimeout(dwellFlushTimerRef.current);
+          dwellFlushTimerRef.current = null;
+        }
         if (rerankTimerRef.current !== null) {
           window.clearTimeout(rerankTimerRef.current);
           rerankTimerRef.current = null;
         }
+        if (signal) {
+          tasteProfileRef.current = recordReelsInteraction(
+            tasteProfileRef.current,
+            leavingAd,
+            brandById.get(leavingAd.brand_id),
+            signal,
+            sessionSeenIdsRef.current
+          );
+        }
         return;
+      }
+
+      if (signal) {
+        const targetAd = leavingAd;
+        const targetBrand = brandById.get(targetAd.brand_id);
+        const resolvedSignal = signal;
+        if (dwellFlushTimerRef.current !== null) {
+          window.clearTimeout(dwellFlushTimerRef.current);
+        }
+        // Defer synchronous localStorage write until scroll momentum finishes
+        dwellFlushTimerRef.current = window.setTimeout(() => {
+          dwellFlushTimerRef.current = null;
+          tasteProfileRef.current = recordReelsInteraction(
+            tasteProfileRef.current,
+            targetAd,
+            targetBrand,
+            resolvedSignal,
+            sessionSeenIdsRef.current
+          );
+        }, 180);
       }
 
       swipesSinceRerankRef.current += 1;
@@ -1292,7 +1514,6 @@ export function AdReelsView({
       setFeedOrderIds(rebuilt.map((a) => a.id));
       setActiveIndex(0);
       setActiveReadyIdx(-1);
-      setNextReadyIdx(-1);
       setRenderedCount(INITIAL_WINDOW);
       setIsPaused(false);
       prevIndexRef.current = 0;
@@ -1387,22 +1608,29 @@ export function AdReelsView({
     let rafId: number | null = null;
     let settleTimer: number | null = null;
 
-    const syncIndexFromScroll = () => {
+    const syncIndexFromScroll = (forceSnapCommit = false) => {
       const slideHeight = root.clientHeight;
       if (slideHeight <= 0) return;
-      const nextIdx = Math.round(root.scrollTop / slideHeight);
-      commitSlideTransition(nextIdx);
+      const exactIdx = root.scrollTop / slideHeight;
+      const nearestIdx = Math.round(exactIdx);
+      if (forceSnapCommit || Math.abs(exactIdx - nearestIdx) <= 0.12) {
+        commitSlideTransition(nearestIdx);
+      }
     };
 
     const handleScroll = () => {
       if (rafId === null) {
         rafId = window.requestAnimationFrame(() => {
           rafId = null;
-          syncIndexFromScroll();
+          syncIndexFromScroll(false);
         });
       }
       if (settleTimer !== null) window.clearTimeout(settleTimer);
-      settleTimer = window.setTimeout(syncIndexFromScroll, 140);
+      settleTimer = window.setTimeout(() => syncIndexFromScroll(true), 95);
+    };
+
+    const handleScrollEnd = () => {
+      syncIndexFromScroll(true);
     };
 
     const handleTouchUnlock = () => {
@@ -1412,12 +1640,12 @@ export function AdReelsView({
     };
 
     root.addEventListener("scroll", handleScroll, { passive: true });
-    root.addEventListener("scrollend", syncIndexFromScroll, { passive: true });
+    root.addEventListener("scrollend", handleScrollEnd, { passive: true });
     root.addEventListener("touchstart", handleTouchUnlock, { passive: true });
     root.addEventListener("touchend", handleTouchUnlock, { passive: true });
     return () => {
       root.removeEventListener("scroll", handleScroll);
-      root.removeEventListener("scrollend", syncIndexFromScroll);
+      root.removeEventListener("scrollend", handleScrollEnd);
       root.removeEventListener("touchstart", handleTouchUnlock);
       root.removeEventListener("touchend", handleTouchUnlock);
       if (rafId !== null) window.cancelAnimationFrame(rafId);
@@ -1437,7 +1665,7 @@ export function AdReelsView({
   // Priority-gated background preloading: runs ONLY after active slide has its first frame
   useEffect(() => {
     if (activeReadyIdx !== activeIndex) return;
-    preloadReelsWindow(feedAds, activeIndex, 6, 2);
+    preloadReelsWindow(feedAds, activeIndex, 3, 0);
   }, [feedAds, activeIndex, activeReadyIdx]);
 
   const handleTogglePlayPause = useCallback(() => {
@@ -1454,8 +1682,6 @@ export function AdReelsView({
     const cur = prevIndexRef.current;
     if (idx === cur) {
       setActiveReadyIdx((prev) => (prev === idx ? prev : idx));
-    } else if (idx === cur + 1) {
-      setNextReadyIdx((prev) => (prev === idx ? prev : idx));
     }
   }, []);
 
@@ -1596,9 +1822,11 @@ export function AdReelsView({
     >
       {/* Mobile edge-to-edge 100vw, Desktop centered phone stage (max-w-[440px]) */}
       <div className="relative h-[100dvh] w-full overflow-hidden bg-black lg:max-w-[440px] lg:border-x lg:border-white/10">
-        {/* TOP OVERLAY BAR: Close (left) · For you / Trending / New (center) · Mute (right) */}
+        {/* TOP OVERLAY BAR: Close (left) · For you / Trending / New (center) · Mute (right) — fades out during 2x hold */}
         <div
-          className="pointer-events-none absolute inset-x-0 top-0 z-30 bg-gradient-to-b from-[#18181B]/80 via-[#18181B]/30 to-transparent px-4 pb-6"
+          className={`pointer-events-none absolute inset-x-0 top-0 z-30 bg-gradient-to-b from-[#18181B]/80 via-[#18181B]/30 to-transparent px-4 pb-6 transition-opacity duration-150 ${
+            isFastForwardOverlay ? "opacity-0" : "opacity-100"
+          }`}
           style={{
             paddingTop: "max(0.75rem, env(safe-area-inset-top))",
           }}
@@ -1680,7 +1908,7 @@ export function AdReelsView({
         {visibleSlides.length > 0 ? (
           <div
             ref={scrollContainerRef}
-            className="no-scrollbar h-[100dvh] w-full snap-y snap-mandatory overflow-y-scroll overscroll-y-contain"
+            className="no-scrollbar reel-scroll-container h-[100dvh] w-full overflow-y-scroll"
           >
             {visibleSlides.map((ad, idx) => {
               const delta = idx - activeIndex;
@@ -1695,22 +1923,17 @@ export function AdReelsView({
                 );
               }
               const isActiveReady = activeReadyIdx === activeIndex;
-              const isNextReady = nextReadyIdx === activeIndex + 1;
-              const shouldMountVideo = delta >= -1 && delta <= 2;
+              const shouldMountVideo = delta >= -1 && delta <= 1;
               const preloadMode: "auto" | "metadata" | "none" =
                 delta === 0
                   ? "auto"
                   : delta === 1
-                    ? isActiveReady
+                    ? isActiveReady && !isConstrained
                       ? "auto"
                       : "metadata"
-                    : delta === 2
-                      ? isActiveReady && isNextReady && !isConstrained
-                        ? "auto"
-                        : "metadata"
-                      : delta === -1
-                        ? "metadata"
-                        : "none";
+                    : delta === -1
+                      ? "metadata"
+                      : "none";
               return (
               <ReelSlide
                 key={ad.id}
@@ -1731,6 +1954,7 @@ export function AdReelsView({
                 }
                 onTogglePlayPause={handleTogglePlayPause}
                 onDoubleTapLike={handleDoubleTapLike}
+                onFastForwardChange={setIsFastForwardOverlay}
                 onToggleFavorite={handleToggleFavoriteAction}
                 onOpenSaveSheet={handleOpenSaveSheet}
                 onOpenAiSheet={handleOpenAiSheet}

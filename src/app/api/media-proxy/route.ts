@@ -1,4 +1,5 @@
 import { connection } from "next/server";
+import { createPresignedR2GetUrl, extractAllowedR2Key } from "@/lib/r2-presign";
 
 export const maxDuration = 30;
 
@@ -112,9 +113,16 @@ export async function GET(request: Request) {
     return new Response("Missing url parameter", { status: 400 });
   }
 
+  const r2Key = extractAllowedR2Key(rawTarget);
+  const presignedR2 = r2Key ? createPresignedR2GetUrl(r2Key, 300) : null;
+  let targetUrl = rawTarget;
+  if (presignedR2) {
+    targetUrl = presignedR2;
+  }
+
   let parsed: URL;
   try {
-    parsed = new URL(rawTarget);
+    parsed = new URL(targetUrl);
   } catch {
     return new Response("Invalid url parameter", { status: 400 });
   }

@@ -8,11 +8,13 @@ import {
   Eye,
   Film,
   GitBranch,
+  Info,
   KeyRound,
   Layers,
   Tag,
   Target,
   User,
+  X,
 } from "lucide-react";
 import type { Ad, AdAiAnalysis, AdFunnelStage } from "@/lib/types";
 import { detectSeasonalSale } from "@/lib/seasonal-sales";
@@ -28,19 +30,69 @@ interface AxisDef {
   key: ScoreKey;
   label: string;
   angleDeg: number;
+  title: string;
+  description: string;
 }
 
 // Clockwise from top (-90 deg):
 // CURIOSITY (top), EMPOWERMENT (top-right), ACHIEVEMENT (bottom-right),
 // FEAR (bottom), URGENCY (bottom-left), NURTURANCE (top-left)
 const RADAR_AXES: AxisDef[] = [
-  { key: "curiosity", label: "CURIOSITY", angleDeg: -90 },
-  { key: "empowerment", label: "EMPOWERMENT", angleDeg: -30 },
-  { key: "achievement", label: "ACHIEVEMENT", angleDeg: 30 },
-  { key: "fear", label: "FEAR", angleDeg: 90 },
-  { key: "urgency", label: "URGENCY", angleDeg: 150 },
-  { key: "nurturance", label: "NURTURANCE", angleDeg: 210 },
+  {
+    key: "curiosity",
+    label: "CURIOSITY",
+    angleDeg: -90,
+    title: "Curiosity (Nysgerrighed)",
+    description:
+      "Hvor effektivt annoncen bryder mønsteret, vækker nysgerrighed og skaber et videnshul i de første sekunder, så seeren bliver hængende.",
+  },
+  {
+    key: "empowerment",
+    label: "EMPOWERMENT",
+    angleDeg: -30,
+    title: "Empowerment (Handlekraft)",
+    description:
+      "Hvor meget annoncen giver seeren følelsen af kontrol, selvtillid og frihed til at forbedre sin hverdag med produktet.",
+  },
+  {
+    key: "achievement",
+    label: "ACHIEVEMENT",
+    angleDeg: 30,
+    title: "Achievement (Resultater)",
+    description:
+      "Hvor tydeligt annoncen viser konkrete resultater, fremgang, før/efter-bevis eller målbar værdi ved at vælge løsningen.",
+  },
+  {
+    key: "fear",
+    label: "FEAR",
+    angleDeg: 90,
+    title: "Fear (Smertepunkt & FOMO)",
+    description:
+      "Hvor stærkt annoncen spiller på frustrationer, risiko, konsekvenser eller frygten for at gå glip af noget, hvis problemet ikke løses.",
+  },
+  {
+    key: "urgency",
+    label: "URGENCY",
+    angleDeg: 150,
+    title: "Urgency (Tidspres)",
+    description:
+      "Hvor meget annoncen presser på for hurtig handling nu – f.eks. via tidsbegrænset tilbud, knaphed eller en skarp call-to-action.",
+  },
+  {
+    key: "nurturance",
+    label: "NURTURANCE",
+    angleDeg: 210,
+    title: "Nurturance (Omsorg & Tryghed)",
+    description:
+      "Hvor meget annoncen appellerer til varme, komfort, velvære, selvomsorg eller omsorg for familie og kæledyr.",
+  },
 ];
+
+function getScoreLevelLabel(score: number): string {
+  if (score >= 75) return "Stærk driver";
+  if (score >= 45) return "Moderat driver";
+  return "Lav driver";
+}
 
 const RING_LEVELS = [0.25, 0.5, 0.75, 1];
 const SVG_SIZE = 184;
@@ -82,26 +134,35 @@ function ScoreBadge({
   axisKey,
   label,
   score,
+  selected,
   highlighted,
+  onSelect,
   onHover,
 }: {
   axisKey: ScoreKey;
   label: string;
   score: number;
+  selected: boolean;
   highlighted: boolean;
+  onSelect: (key: ScoreKey) => void;
   onHover: (key: ScoreKey | null) => void;
 }) {
   const isStrong = score >= 65;
+  const active = selected || highlighted;
   return (
-    <div
+    <button
+      type="button"
+      data-no-glass="true"
+      aria-pressed={selected}
+      onClick={() => onSelect(axisKey)}
       onMouseEnter={() => onHover(axisKey)}
       onMouseLeave={() => onHover(null)}
-      className="flex flex-col items-center gap-1 select-none"
+      className="group flex flex-col items-center gap-1 rounded-lg px-1 py-0.5 select-none transition-transform active:scale-95"
     >
       <span
         className={`inline-flex min-w-[30px] items-center justify-center rounded-md px-1.5 py-0.5 font-mono-num text-[11px] font-semibold leading-none transition-colors ${
-          highlighted
-            ? "bg-[#0027eb] text-white"
+          active
+            ? "bg-[#0027eb] text-white ring-2 ring-[#0027eb]/20"
             : isStrong
               ? "bg-[#0027eb]/[0.1] text-[#0027eb]"
               : "bg-[#0027eb]/[0.06] text-[#0027eb]/80"
@@ -110,18 +171,25 @@ function ScoreBadge({
         {score}
       </span>
       <span
-        className={`text-center text-[10px] font-semibold tracking-[0.04em] uppercase transition-colors ${
-          highlighted ? "text-[#0F172A]" : "text-[#64748B]"
+        className={`border-b border-dotted text-center text-[10px] font-semibold tracking-[0.04em] uppercase transition-colors ${
+          active
+            ? "border-[#0027eb]/50 text-[#0F172A]"
+            : "border-[#CBD5E1] text-[#64748B] group-hover:text-[#0F172A]"
         }`}
       >
         {label}
       </span>
-    </div>
+    </button>
   );
 }
 
 function RadarChart({ scores }: { scores: AdAiAnalysis["scores"] }) {
   const [hoveredAxis, setHoveredAxis] = useState<ScoreKey | null>(null);
+  const [selectedAxis, setSelectedAxis] = useState<ScoreKey | null>(null);
+
+  const toggleAxis = (key: ScoreKey) => {
+    setSelectedAxis((prev) => (prev === key ? null : key));
+  };
 
   const normalized = {
     curiosity: clampScore(scores.curiosity),
@@ -131,6 +199,12 @@ function RadarChart({ scores }: { scores: AdAiAnalysis["scores"] }) {
     urgency: clampScore(scores.urgency),
     nurturance: clampScore(scores.nurturance),
   };
+
+  const activeAxisKey = selectedAxis ?? hoveredAxis;
+  const activeAxisDef = activeAxisKey
+    ? RADAR_AXES.find((a) => a.key === activeAxisKey) ?? null
+    : null;
+  const activeAxisScore = activeAxisDef ? normalized[activeAxisDef.key] : 0;
 
   const dataRadii = RADAR_AXES.map(
     (axis) => (normalized[axis.key] / 100) * MAX_RADIUS
@@ -145,7 +219,9 @@ function RadarChart({ scores }: { scores: AdAiAnalysis["scores"] }) {
           axisKey="curiosity"
           label="CURIOSITY"
           score={normalized.curiosity}
-          highlighted={hoveredAxis === "curiosity"}
+          selected={selectedAxis === "curiosity"}
+          highlighted={activeAxisKey === "curiosity"}
+          onSelect={toggleAxis}
           onHover={setHoveredAxis}
         />
       </div>
@@ -158,14 +234,18 @@ function RadarChart({ scores }: { scores: AdAiAnalysis["scores"] }) {
             axisKey="nurturance"
             label="NURTURANCE"
             score={normalized.nurturance}
-            highlighted={hoveredAxis === "nurturance"}
+            selected={selectedAxis === "nurturance"}
+            highlighted={activeAxisKey === "nurturance"}
+            onSelect={toggleAxis}
             onHover={setHoveredAxis}
           />
           <ScoreBadge
             axisKey="urgency"
             label="URGENCY"
             score={normalized.urgency}
-            highlighted={hoveredAxis === "urgency"}
+            selected={selectedAxis === "urgency"}
+            highlighted={activeAxisKey === "urgency"}
+            onSelect={toggleAxis}
             onHover={setHoveredAxis}
           />
         </div>
@@ -195,7 +275,7 @@ function RadarChart({ scores }: { scores: AdAiAnalysis["scores"] }) {
           {/* Radial Axis Lines */}
           {RADAR_AXES.map((axis) => {
             const outer = polarPoint(axis.angleDeg, MAX_RADIUS);
-            const active = hoveredAxis === axis.key;
+            const active = activeAxisKey === axis.key;
             return (
               <line
                 key={axis.key}
@@ -218,23 +298,29 @@ function RadarChart({ scores }: { scores: AdAiAnalysis["scores"] }) {
             strokeLinejoin="round"
           />
 
-          {/* Crisp Vertex Dots */}
+          {/* Crisp Vertex Dots + Touch-Friendly Hit Targets */}
           {RADAR_AXES.map((axis, idx) => {
             const pt = polarPoint(axis.angleDeg, dataRadii[idx]);
-            const active = hoveredAxis === axis.key;
+            const active = activeAxisKey === axis.key;
             return (
-              <circle
+              <g
                 key={axis.key}
-                cx={pt.x}
-                cy={pt.y}
-                r={active ? 4.25 : 3}
-                fill="#0027eb"
-                stroke="#FFFFFF"
-                strokeWidth={1.5}
+                onClick={() => toggleAxis(axis.key)}
                 onMouseEnter={() => setHoveredAxis(axis.key)}
                 onMouseLeave={() => setHoveredAxis(null)}
-                className="cursor-pointer transition-all"
-              />
+                className="cursor-pointer"
+              >
+                <circle cx={pt.x} cy={pt.y} r={12} fill="transparent" />
+                <circle
+                  cx={pt.x}
+                  cy={pt.y}
+                  r={active ? 4.5 : 3}
+                  fill="#0027eb"
+                  stroke="#FFFFFF"
+                  strokeWidth={1.5}
+                  className="transition-all"
+                />
+              </g>
             );
           })}
         </svg>
@@ -245,14 +331,18 @@ function RadarChart({ scores }: { scores: AdAiAnalysis["scores"] }) {
             axisKey="empowerment"
             label="EMPOWERMENT"
             score={normalized.empowerment}
-            highlighted={hoveredAxis === "empowerment"}
+            selected={selectedAxis === "empowerment"}
+            highlighted={activeAxisKey === "empowerment"}
+            onSelect={toggleAxis}
             onHover={setHoveredAxis}
           />
           <ScoreBadge
             axisKey="achievement"
             label="ACHIEVEMENT"
             score={normalized.achievement}
-            highlighted={hoveredAxis === "achievement"}
+            selected={selectedAxis === "achievement"}
+            highlighted={activeAxisKey === "achievement"}
+            onSelect={toggleAxis}
             onHover={setHoveredAxis}
           />
         </div>
@@ -264,10 +354,52 @@ function RadarChart({ scores }: { scores: AdAiAnalysis["scores"] }) {
           axisKey="fear"
           label="FEAR"
           score={normalized.fear}
-          highlighted={hoveredAxis === "fear"}
+          selected={selectedAxis === "fear"}
+          highlighted={activeAxisKey === "fear"}
+          onSelect={toggleAxis}
           onHover={setHoveredAxis}
         />
       </div>
+
+      {/* Interactive Parameter Tooltip / Explanation */}
+      {activeAxisDef ? (
+        <div
+          key={activeAxisDef.key}
+          role="region"
+          aria-live="polite"
+          className="animate-view-in mt-3 w-full rounded-xl border border-[#E2E6EF] bg-[#FAFBFD] px-3 py-2.5 text-left"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+              <span className="truncate text-[12px] font-semibold text-[#0F172A]">
+                {activeAxisDef.title}
+              </span>
+              <span className="inline-flex items-center rounded-md bg-[#0027eb]/[0.09] px-1.5 py-0.5 font-mono-num text-[10.5px] font-semibold text-[#0027eb]">
+                {activeAxisScore}/100 · {getScoreLevelLabel(activeAxisScore)}
+              </span>
+            </div>
+            {selectedAxis && (
+              <button
+                type="button"
+                data-no-glass="true"
+                onClick={() => setSelectedAxis(null)}
+                aria-label="Luk forklaring"
+                className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[#64748B] transition-colors hover:bg-[#E2E6EF] hover:text-[#0F172A]"
+              >
+                <X className="h-3 w-3" />
+              </button>
+            )}
+          </div>
+          <p className="mt-1 text-[11.5px] leading-relaxed text-[#475569]">
+            {activeAxisDef.description}
+          </p>
+        </div>
+      ) : (
+        <p className="mt-2.5 inline-flex items-center gap-1 text-[11px] text-[#94A3B8]">
+          <Info className="h-3 w-3 shrink-0" />
+          <span>Tryk på et parameter for at se, hvad det betyder</span>
+        </p>
+      )}
     </div>
   );
 }

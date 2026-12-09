@@ -82,14 +82,14 @@ export function MobileBottomNav({
       id: "shops",
       label: "Shops",
       renderIcon: (active) => (
-        <Store className="h-[21px] w-[21px]" strokeWidth={active ? 2.25 : 1.85} />
+        <Store className="h-[20px] w-[20px]" strokeWidth={active ? 2.2 : 1.8} />
       ),
     },
     {
       id: "explore",
       label: "Ads",
       renderIcon: (active) => (
-        <Search className="h-[21px] w-[21px]" strokeWidth={active ? 2.35 : 1.9} />
+        <Search className="h-[20px] w-[20px]" strokeWidth={active ? 2.25 : 1.8} />
       ),
     },
     {
@@ -102,9 +102,13 @@ export function MobileBottomNav({
       label: "Beskeder",
       renderIcon: (active) => (
         <span className="relative inline-flex items-center justify-center">
-          <Send className="h-[20px] w-[20px]" strokeWidth={active ? 2.25 : 1.85} />
+          <Send className="h-[19px] w-[19px]" strokeWidth={active ? 2.2 : 1.8} />
           {unreadDmCount > 0 && (
-            <span className="absolute -right-1 -top-0.5 h-2 w-2 rounded-full bg-[#FF3040] ring-2 ring-black/20" />
+            <span
+              className={`absolute -right-1 -top-0.5 h-2 w-2 rounded-full bg-[#FF3040] ring-2 ${
+                darkMode ? "ring-black/40" : "ring-white/40"
+              }`}
+            />
           )}
         </span>
       ),
@@ -113,7 +117,7 @@ export function MobileBottomNav({
       id: "folders",
       label: "Folders",
       renderIcon: (active) => (
-        <Folder className="h-[21px] w-[21px]" strokeWidth={active ? 2.25 : 1.85} />
+        <Folder className="h-[20px] w-[20px]" strokeWidth={active ? 2.2 : 1.8} />
       ),
     },
     {
@@ -126,30 +130,30 @@ export function MobileBottomNav({
             src={userAvatarUrl}
             alt="Profil"
             referrerPolicy="no-referrer"
-            className={`h-[24px] w-[24px] rounded-full object-cover transition-all ${
+            className={`h-[23px] w-[23px] rounded-full object-cover transition-all ${
               active
                 ? darkMode
-                  ? "ring-2 ring-white"
-                  : "ring-2 ring-[#0027eb]"
+                  ? "ring-[1.75px] ring-white"
+                  : "ring-[1.75px] ring-[#0027eb]"
                 : darkMode
-                  ? "ring-1 ring-white/40"
-                  : "ring-1 ring-[#CBD5E1]"
+                  ? "ring-1 ring-white/30"
+                  : "ring-1 ring-[#0F172A]/25"
             }`}
           />
         ) : userInitials ? (
           <span
-            className={`flex h-[24px] w-[24px] items-center justify-center rounded-full font-display text-[10px] font-bold transition-all ${
+            className={`flex h-[23px] w-[23px] items-center justify-center rounded-full font-display text-[10px] font-bold text-white transition-all ${
               active
-                ? "bg-[#0027eb] text-white"
+                ? "bg-[#0027eb]"
                 : darkMode
-                  ? "bg-white/25 text-white"
-                  : "bg-[#0F172A] text-white"
+                  ? "bg-white/20"
+                  : "bg-[#0F172A]/85"
             }`}
           >
             {userInitials}
           </span>
         ) : (
-          <User className="h-[21px] w-[21px]" strokeWidth={active ? 2.25 : 1.85} />
+          <User className="h-[20px] w-[20px]" strokeWidth={active ? 2.2 : 1.8} />
         ),
     },
   ];
@@ -165,7 +169,13 @@ export function MobileBottomNav({
     >
       <LiquidGlass
         asChild
-        className="pointer-events-auto w-full max-w-[388px] rounded-full p-1"
+        tint={darkMode ? "rgba(16, 18, 24, 0.24)" : "rgba(15, 23, 42, 0.08)"}
+        className="pointer-events-auto w-full max-w-[356px] rounded-full p-[5px]"
+        style={{
+          boxShadow: darkMode
+            ? "inset 0 1px 0 rgba(255, 255, 255, 0.26), inset 0 -0.5px 0 rgba(255, 255, 255, 0.10), inset 0 0 0 0.75px rgba(255, 255, 255, 0.15), 0 12px 32px -8px rgba(0, 0, 0, 0.45)"
+            : "inset 0 1px 0 rgba(255, 255, 255, 0.55), inset 0 -1px 0 rgba(15, 23, 42, 0.10), inset 0 0 0 0.75px rgba(15, 23, 42, 0.12), 0 10px 28px -8px rgba(15, 23, 42, 0.20)",
+        }}
       >
         <nav aria-label="Hovednavigation">
           <div ref={containerRef} className="relative flex w-full items-center">
@@ -173,12 +183,11 @@ export function MobileBottomNav({
               <LiquidGlass
                 aria-hidden
                 shadow={false}
+                sheen={false}
                 bezel={14}
-                tint="var(--glass-highlight)"
-                className={`pointer-events-none absolute rounded-full transition-[left,width] duration-500 ease-[cubic-bezier(0.34,1.3,0.64,1)] ${
-                  darkMode
-                    ? "ring-1 ring-white/25"
-                    : "ring-1 ring-[#0027eb]/[0.1]"
+                tint={darkMode ? "rgba(255, 255, 255, 0.14)" : "rgba(15, 23, 42, 0.09)"}
+                className={`pointer-events-none absolute rounded-full ring-1 transition-[left,width] duration-400 ease-[cubic-bezier(0.32,1.25,0.64,1)] ${
+                  darkMode ? "ring-white/[0.16]" : "ring-[#0F172A]/[0.08]"
                 }`}
                 style={{
                   left: rect.left,
@@ -186,8 +195,8 @@ export function MobileBottomNav({
                   width: rect.width,
                   height: rect.height,
                   boxShadow: darkMode
-                    ? "var(--glass-rim), 0 4px 14px -2px rgba(0, 0, 0, 0.38)"
-                    : "var(--glass-rim), 0 3px 10px -2px rgba(0, 39, 235, 0.14), 0 1px 3px rgba(15, 23, 42, 0.08)",
+                    ? "inset 0 1px 0 rgba(255, 255, 255, 0.30), inset 0 -0.5px 0 rgba(0, 0, 0, 0.18)"
+                    : "inset 0 1px 0 rgba(255, 255, 255, 0.45), inset 0 -0.5px 0 rgba(15, 23, 42, 0.10)",
                 }}
               />
             ) : null}
@@ -202,14 +211,14 @@ export function MobileBottomNav({
                   aria-label={item.label}
                   aria-current={active ? "page" : undefined}
                   onClick={() => onSelect(item.id)}
-                  className={`relative z-10 flex h-11 flex-1 items-center justify-center rounded-full transition-[color,transform] duration-200 active:scale-90 ${
+                  className={`relative z-10 flex h-[42px] flex-1 items-center justify-center rounded-full transition-[color,transform] duration-200 active:scale-90 ${
                     active
                       ? darkMode
                         ? "text-white"
                         : "text-[#0027eb]"
                       : darkMode
-                        ? "text-white/75 hover:text-white"
-                        : "text-(--glass-foreground) hover:text-[#0F172A]"
+                        ? "text-white/65 hover:text-white"
+                        : "text-[#0F172A]/65 hover:text-[#0F172A]"
                   }`}
                 >
                   {item.renderIcon(active)}

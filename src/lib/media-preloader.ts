@@ -122,8 +122,8 @@ export function preloadVideo(
 export function preloadFeedWindow(
   ads: Ad[],
   startIndex: number,
-  imageLookahead = 36,
-  videoLookahead = 6
+  imageLookahead = 12,
+  videoLookahead = 0
 ): void {
   if (typeof window === "undefined" || ads.length === 0) return;
 
@@ -157,8 +157,8 @@ export function preloadFeedWindow(
 export function preloadReelsWindow(
   ads: Ad[],
   activeIndex: number,
-  posterLookahead = 6,
-  videoRangeLookahead = 2
+  posterLookahead = 3,
+  videoRangeLookahead = 0
 ): void {
   if (typeof window === "undefined" || ads.length === 0) return;
 

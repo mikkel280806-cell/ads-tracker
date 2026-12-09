@@ -12,6 +12,8 @@ export interface LiquidGlassProps extends React.HTMLAttributes<HTMLDivElement> {
   bezel?: number;
   /** Glass surface tint (CSS color or variable). */
   tint?: string;
+  /** Toggle top specular sheen overlay. Defaults to true. */
+  sheen?: boolean;
 }
 
 /**
@@ -24,6 +26,7 @@ export function LiquidGlass({
   shadow = true,
   bezel = 22,
   tint = "var(--glass-tint-frosted)",
+  sheen = true,
   className,
   style,
   children,
@@ -43,12 +46,12 @@ export function LiquidGlass({
     className,
   );
 
-  const specularOverlay = (
+  const specularOverlay = sheen ? (
     <span
       aria-hidden="true"
       className="liquid-glass-sheen pointer-events-none absolute inset-0 rounded-[inherit]"
     />
-  );
+  ) : null;
 
   if (asChild && React.isValidElement(children)) {
     const child = children as React.ReactElement<{
