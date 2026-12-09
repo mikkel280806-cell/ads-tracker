@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useEffect, useMemo, useRef, useState } from "react";
+import { FollowBrandButton } from "./AdFilterControls";
 import {
   ArrowLeft,
   ArrowUpRight,
@@ -1075,6 +1076,8 @@ export function ShopAnalyticsView({
               <h1 className="font-display text-[21px] font-bold tracking-[-0.03em] text-[#0F172A]">
                 {brand.name}
               </h1>
+
+              <FollowBrandButton brandId={brand.id} size="sm" />
 
               {brand.is_shopify && (
                 <span

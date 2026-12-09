@@ -31,6 +31,20 @@ import {
 import { isVideoMediaUrl } from "@/lib/url-parser";
 import { AdCard } from "./AdCard";
 import { MasonryGrid } from "./MasonryGrid";
+import {
+  ActiveFilterChips,
+  AdvancedFiltersButton,
+  CountrySelect,
+  MediaSelect,
+  TimeSelect,
+} from "./AdFilterControls";
+import { FlakeSelect } from "./ui/FlakeDropdown";
+import {
+  adMatchesFilters,
+  DEFAULT_AD_FILTERS,
+  countActiveFilters,
+  type AdFilters,
+} from "@/lib/ad-filters";
 import { InstagramColorIcon } from "./BrandIcons";
 
 interface PendingFolderItem {
@@ -205,6 +219,13 @@ export function CollectionsView({
 }: CollectionsViewProps) {
   void _brands;
   const [creating, setCreating] = useState(false);
+
+  // Same filters as the Ads explorer, applied to the ads saved in the open folder
+  const [folderFilters, setFolderFilters] = useState<AdFilters>(DEFAULT_AD_FILTERS);
+  const patchFolderFilters = (patch: Partial<AdFilters>) =>
+    setFolderFilters((prev) => ({ ...prev, ...patch }));
+  const folderFiltersActive =
+    countActiveFilters(folderFilters, Object.keys(DEFAULT_AD_FILTERS) as (keyof AdFilters)[]) > 0;
   const [name, setName] = useState("");
   const [newColor, setNewColor] = useState(FOLDER_COLORS[0]);
 
@@ -636,6 +657,21 @@ export function CollectionsView({
     const breadcrumb = getFolderPath(boards, activeFolder.id);
     const childFolders = getChildFolders(boards, activeFolder.id);
     const folderAds = ads.filter((a) => a.board_ids.includes(activeFolder.id));
+    const filteredFolderAds = folderFiltersActive
+      ? folderAds.filter((ad) => adMatchesFilters(ad, folderFilters))
+      : folderAds;
+    const folderBrandOptions = [
+      { value: "all", label: "Alle brands" },
+      ...Array.from(
+        new Map(
+          folderAds
+            .filter((ad) => ad.brand_id)
+            .map((ad) => [ad.brand_id as string, ad.brand_name || "Ukendt brand"])
+        ).entries()
+      )
+        .sort((a, b) => a[1].localeCompare(b[1], "da"))
+        .map(([value, label]) => ({ value, label })),
+    ];
     const folderPending = pendingItems.filter(
       (p) => p.folderId === activeFolder.id
     );
@@ -644,7 +680,7 @@ export function CollectionsView({
       | { kind: "ad"; ad: Ad };
     const folderEntries: FolderGridEntry[] = [
       ...folderPending.map((item) => ({ kind: "pending" as const, item })),
-      ...folderAds.map((ad) => ({ kind: "ad" as const, ad })),
+      ...filteredFolderAds.map((ad) => ({ kind: "ad" as const, ad })),
     ];
 
     const creatingSubHere = creatingSubForId === activeFolder.id;
@@ -1182,12 +1218,76 @@ export function CollectionsView({
           </div>
         )}
 
+        {/* Filters: identical to the Ads explorer */}
+        {folderAds.length > 0 && (
+          <div className="space-y-2.5">
+            <div className="grid grid-cols-2 gap-2 lg:flex lg:flex-wrap lg:items-center lg:gap-1.5">
+              <CountrySelect
+                value={folderFilters.country}
+                onChange={(code) => patchFolderFilters({ country: code })}
+                ads={folderAds}
+                triggerClassName="lg:max-w-[190px]"
+              />
+              <MediaSelect
+                value={folderFilters.media}
+                onChange={(v) => patchFolderFilters({ media: v })}
+              />
+              {folderBrandOptions.length > 2 && (
+                <FlakeSelect
+                  ariaLabel="Brand"
+                  value={folderFilters.brand}
+                  onChange={(v) => patchFolderFilters({ brand: v })}
+                  options={folderBrandOptions}
+                  variant="bordered"
+                  align="left"
+                  menuWidth={240}
+                  isActive={folderFilters.brand !== "all"}
+                  searchable={folderBrandOptions.length > 8}
+                  searchPlaceholder="Søg brand…"
+                  triggerClassName="lg:max-w-[170px]"
+                />
+              )}
+              <TimeSelect
+                value={folderFilters.time}
+                onChange={(v) => patchFolderFilters({ time: v })}
+              />
+              <AdvancedFiltersButton
+                filters={folderFilters}
+                onChange={patchFolderFilters}
+                resultCount={filteredFolderAds.length}
+              />
+            </div>
+            <ActiveFilterChips
+              filters={folderFilters}
+              onChange={patchFolderFilters}
+              brands={folderBrandOptions.slice(1).map((o) => ({ id: o.value, name: o.label }) as Brand)}
+              onClearAll={() => setFolderFilters(DEFAULT_AD_FILTERS)}
+            />
+          </div>
+        )}
+
+        {folderAds.length > 0 && folderFiltersActive && filteredFolderAds.length === 0 && (
+          <div className="rounded-2xl border border-dashed border-[#E2E6EF] bg-white px-4 py-10 text-center">
+            <p className="text-sm font-semibold text-[#0F172A]">Ingen ads matcher filtrene</p>
+            <button
+              type="button"
+              onClick={() => setFolderFilters(DEFAULT_AD_FILTERS)}
+              className="mt-2 text-xs font-semibold text-[#0027eb] hover:underline"
+            >
+              Nulstil filtre
+            </button>
+          </div>
+        )}
+
         {/* Saved Ads, Custom Videos & Live Loading Cards inside Folder */}
         {folderEntries.length > 0 && (
           <div className="space-y-3">
             <h2 className="flex items-center gap-2 font-display text-sm font-bold text-[#0F172A]">
               <Layers className="h-4 w-4 text-[#64748B]" />
-              Gemte Videoer &amp; Ads ({folderAds.length}
+              Gemte Videoer &amp; Ads (
+              {folderFiltersActive
+                ? `${filteredFolderAds.length} af ${folderAds.length}`
+                : folderAds.length}
               {folderPending.length > 0 ? ` + ${folderPending.length} henter` : ""})
             </h2>
             <MasonryGrid

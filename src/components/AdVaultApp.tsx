@@ -21,7 +21,6 @@ import {
   Hammer,
   Heart,
   Info,
-  ListFilter,
   Loader2,
   PackagePlus,
   Plus,
@@ -33,11 +32,18 @@ import {
   Users,
   X,
 } from "lucide-react";
-import type { Ad, Board, Brand, ConnectorStatus, MarketCode } from "@/lib/types";
+import type { Ad, Board, Brand, ConnectorStatus } from "@/lib/types";
 import { SEED_ADS, SEED_BRANDS } from "@/lib/seed-data";
 import { dedupeAds, getActiveDays } from "@/lib/url-parser";
 import { buildAdRankIndex, sortAdsForExplore } from "@/lib/ad-ranking";
-import { detectSeasonalSale, SEASONAL_SALE_TAGS } from "@/lib/seasonal-sales";
+import { detectSeasonalSale } from "@/lib/seasonal-sales";
+import {
+  adMatchesCountry,
+  countActiveFilters,
+  DEFAULT_AD_FILTERS,
+  selectTrendingAds,
+  type AdFilters,
+} from "@/lib/ad-filters";
 import { isReelEligibleAd } from "@/lib/reels-algorithm";
 import {
   canMoveFolder,
@@ -52,7 +58,6 @@ import {
 import { createSupabaseBrowserClient } from "@/lib/supabase/client";
 import {
   adMatchesAgeBucket,
-  getCountryDisplay,
   summarizeAdAudience,
 } from "@/lib/audience-insights";
 import { preloadFeedWindow } from "@/lib/media-preloader";
@@ -60,6 +65,16 @@ import { AdCard } from "./AdCard";
 import { AdDetailSheet } from "./AdDetailSheet";
 import { AdReelsView } from "./AdReelsView";
 import { CollectionsView } from "./CollectionsView";
+import {
+  ActiveFilterChips,
+  AdvancedFiltersButton,
+  CountrySelect,
+  FeedTabs,
+  FollowBrandButton,
+  MediaSelect,
+  type AdFeedMode,
+} from "./AdFilterControls";
+import { useFollowedBrands } from "@/lib/followed-brands";
 import { ShopsTableView } from "./ShopsTableView";
 import { ShopAnalyticsView } from "./ShopAnalyticsView";
 import { SidebarPixelWave } from "./SidebarPixelWave";
@@ -168,7 +183,6 @@ export function AdVaultApp({ initialStatus }: AdVaultAppProps) {
     ads: Ad[];
   } | null>(null);
   const aiSearchAbortRef = useRef<AbortController | null>(null);
-  const [marketFilter, setMarketFilter] = useState<"ALL" | MarketCode>("ALL");
   const [mediaFilter, setMediaFilter] = useState<"all" | "video" | "image" | "carousel">("all");
   const [creativeFormatFilter, setCreativeFormatFilter] = useState<string>("all");
   const [funnelFilter, setFunnelFilter] = useState<"all" | "TOF" | "MOF" | "BOF">("all");
@@ -187,10 +201,10 @@ export function AdVaultApp({ initialStatus }: AdVaultAppProps) {
   const [rankMinDraft, setRankMinDraft] = useState("");
   const [rankMaxDraft, setRankMaxDraft] = useState("");
   const [rankOpen, setRankOpen] = useState(false);
-  const [filtersOpen, setFiltersOpen] = useState(false);
   const rankTriggerRef = useRef<HTMLButtonElement | null>(null);
-  const filtersTriggerRef = useRef<HTMLButtonElement | null>(null);
   const [sortBy, setSortBy] = useState<SortOption>("top");
+  const [feedMode, setFeedMode] = useState<AdFeedMode>("all");
+  const followedBrandIds = useFollowedBrands();
   const [visibleLimit, setVisibleLimit] = useState(48);
   const [masonryCols, setMasonryCols] = useState(4);
   const loadMoreRef = useRef<HTMLDivElement | null>(null);
@@ -248,7 +262,7 @@ export function AdVaultApp({ initialStatus }: AdVaultAppProps) {
       try {
         const preferredMarket = localStorage.getItem("flake_default_market");
         if (preferredMarket === "DK" || preferredMarket === "US") {
-          setMarketFilter(preferredMarket);
+          setCountryFilter(preferredMarket);
         }
         const savedAds = localStorage.getItem(STORAGE_KEYS.ads);
         const savedBrands =
@@ -958,7 +972,6 @@ export function AdVaultApp({ initialStatus }: AdVaultAppProps) {
           signal: controller.signal,
           body: JSON.stringify({
             query: q,
-            market: marketFilter !== "ALL" ? marketFilter : undefined,
             mediaType: mediaFilter !== "all" ? mediaFilter : undefined,
             creativeFormat: creativeFormatFilter !== "all" ? creativeFormatFilter : undefined,
             funnelStage: funnelFilter !== "all" ? funnelFilter : undefined,
@@ -1008,7 +1021,7 @@ export function AdVaultApp({ initialStatus }: AdVaultAppProps) {
         }
       }
     },
-    [marketFilter, mediaFilter, creativeFormatFilter, funnelFilter, awarenessFilter, brandFilter]
+    [mediaFilter, creativeFormatFilter, funnelFilter, awarenessFilter, brandFilter]
   );
 
   // Always-on debounced (~350ms) hybrid semantic + FTS search for every Explore search
@@ -1091,13 +1104,7 @@ export function AdVaultApp({ initialStatus }: AdVaultAppProps) {
       if (platformFilter !== "all") {
         if (!(ad.platforms || []).includes(platformFilter)) return false;
       }
-      if (countryFilter !== "all") {
-        const inTargeted = (ad.targeted_countries || []).includes(countryFilter);
-        const inBreakdown = (ad.audience_breakdown || []).some(
-          (b) => b.country === countryFilter
-        );
-        if (!inTargeted && !inBreakdown) return false;
-      }
+      if (!adMatchesCountry(ad, countryFilter)) return false;
       if (genderFilter !== "all") {
         const aud = summarizeAdAudience(ad);
         if (!aud.hasBreakdown && !aud.targetGender) return false;
@@ -1186,22 +1193,13 @@ export function AdVaultApp({ initialStatus }: AdVaultAppProps) {
   );
 
   // Filtered & sorted Explore ads (merges always-on AI semantic hits on top with local matches)
-  const visibleAds = useMemo(() => {
-    const localMarketList =
-      marketFilter === "ALL"
-        ? nonMarketFilteredAds
-        : nonMarketFilteredAds.filter((ad) =>
-            marketFilter === "DK" ? ad.market === "DK" : ad.market !== "DK"
-          );
+  const baseVisibleAds = useMemo(() => {
+    const localMarketList = nonMarketFilteredAds;
 
     if (isAiSearchActive && aiSearchResult) {
       const serverFiltered = aiSearchResult.ads
         .map((ad) => dedupedAdsById.get(ad.id) ?? ad)
         .filter((ad) => {
-          if (marketFilter !== "ALL") {
-            if (marketFilter === "DK" && ad.market !== "DK") return false;
-            if (marketFilter === "US" && ad.market === "DK") return false;
-          }
           if (brandFilter !== "all" && ad.brand_id !== brandFilter) {
             return false;
           }
@@ -1248,13 +1246,7 @@ export function AdVaultApp({ initialStatus }: AdVaultAppProps) {
           if (platformFilter !== "all" && !(ad.platforms || []).includes(platformFilter)) {
             return false;
           }
-          if (countryFilter !== "all") {
-            const inTargeted = (ad.targeted_countries || []).includes(countryFilter);
-            const inBreakdown = (ad.audience_breakdown || []).some(
-              (b) => b.country === countryFilter
-            );
-            if (!inTargeted && !inBreakdown) return false;
-          }
+          if (!adMatchesCountry(ad, countryFilter)) return false;
           if (genderFilter !== "all") {
             const aud = summarizeAdAudience(ad);
             if (!aud.hasBreakdown && !aud.targetGender) return false;
@@ -1338,10 +1330,41 @@ export function AdVaultApp({ initialStatus }: AdVaultAppProps) {
     rankMax,
     nonMarketFilteredAds,
     adRankIndex,
-    marketFilter,
     brandFilter,
     sortBy,
   ]);
+
+  // Feed tabs: All · Trending · Following (followed brands live in localStorage)
+  const trendingAds = useMemo(
+    () => (feedMode === "trending" ? selectTrendingAds(baseVisibleAds) : []),
+    [feedMode, baseVisibleAds]
+  );
+  const followingAds = useMemo(
+    () =>
+      followedBrandIds.size === 0
+        ? []
+        : baseVisibleAds.filter((ad) => followedBrandIds.has(ad.brand_id)),
+    [baseVisibleAds, followedBrandIds]
+  );
+  const visibleAds =
+    feedMode === "trending"
+      ? trendingAds
+      : feedMode === "following"
+        ? followingAds
+        : baseVisibleAds;
+
+  const suggestedBrandsToFollow = useMemo(() => {
+    if (feedMode !== "following") return [];
+    const counts = new Map<string, number>();
+    for (const ad of baseVisibleAds) {
+      if (ad.brand_id) counts.set(ad.brand_id, (counts.get(ad.brand_id) || 0) + 1);
+    }
+    return brands
+      .filter((b) => counts.has(b.id) && !followedBrandIds.has(b.id))
+      .sort((a, b) => (counts.get(b.id) || 0) - (counts.get(a.id) || 0))
+      .slice(0, 8)
+      .map((b) => ({ brand: b, count: counts.get(b.id) || 0 }));
+  }, [feedMode, baseVisibleAds, brands, followedBrandIds]);
 
   const exploreMasonryColumns = useMemo(() => {
     const cols: { ad: Ad; idx: number }[][] = Array.from(
@@ -1354,30 +1377,63 @@ export function AdVaultApp({ initialStatus }: AdVaultAppProps) {
     return cols;
   }, [visibleAds, visibleLimit, masonryCols]);
 
-  const activeFilterCount =
-    (mediaFilter !== "all" ? 1 : 0) +
-    (creativeFormatFilter !== "all" ? 1 : 0) +
-    (funnelFilter !== "all" ? 1 : 0) +
-    (awarenessFilter !== "all" ? 1 : 0) +
-    (seasonalSaleFilter !== "all" ? 1 : 0) +
-    (platformFilter !== "all" ? 1 : 0) +
-    (countryFilter !== "all" ? 1 : 0) +
-    (genderFilter !== "all" ? 1 : 0) +
-    (ageFilter !== "all" ? 1 : 0) +
-    (minReachFilter !== "all" ? 1 : 0) +
-    (scaledOnly ? 1 : 0);
+  const adFilters = useMemo<AdFilters>(
+    () => ({
+      country: countryFilter,
+      media: mediaFilter,
+      platform: platformFilter,
+      creativeFormat: creativeFormatFilter,
+      funnel: funnelFilter,
+      awareness: awarenessFilter,
+      seasonal: seasonalSaleFilter,
+      gender: genderFilter,
+      age: ageFilter,
+      minReach: minReachFilter,
+      scaledOnly,
+      time: timeFilter,
+      brand: brandFilter,
+    }),
+    [
+      countryFilter,
+      mediaFilter,
+      platformFilter,
+      creativeFormatFilter,
+      funnelFilter,
+      awarenessFilter,
+      seasonalSaleFilter,
+      genderFilter,
+      ageFilter,
+      minReachFilter,
+      scaledOnly,
+      timeFilter,
+      brandFilter,
+    ]
+  );
+
+  const patchAdFilters = (patch: Partial<AdFilters>) => {
+    if (patch.country !== undefined) setCountryFilter(patch.country);
+    if (patch.media !== undefined) setMediaFilter(patch.media);
+    if (patch.platform !== undefined) setPlatformFilter(patch.platform);
+    if (patch.creativeFormat !== undefined) setCreativeFormatFilter(patch.creativeFormat);
+    if (patch.funnel !== undefined) setFunnelFilter(patch.funnel);
+    if (patch.awareness !== undefined) setAwarenessFilter(patch.awareness);
+    if (patch.seasonal !== undefined) setSeasonalSaleFilter(patch.seasonal);
+    if (patch.gender !== undefined) setGenderFilter(patch.gender);
+    if (patch.age !== undefined) setAgeFilter(patch.age);
+    if (patch.minReach !== undefined) setMinReachFilter(patch.minReach);
+    if (patch.scaledOnly !== undefined) setScaledOnly(patch.scaledOnly);
+    if (patch.time !== undefined) setTimeFilter(patch.time);
+    if (patch.brand !== undefined) setBrandFilter(patch.brand);
+    setVisibleLimit(48);
+  };
 
   const hasAnyAdsFilter =
-    marketFilter !== "ALL" ||
-    brandFilter !== "all" ||
-    timeFilter !== "all" ||
-    activeFilterCount > 0 ||
+    countActiveFilters(adFilters, Object.keys(DEFAULT_AD_FILTERS) as (keyof AdFilters)[]) > 0 ||
     rankMin !== null ||
     rankMax !== null ||
     search.trim().length > 0;
 
   const resetAllAdsFilters = () => {
-    setMarketFilter("ALL");
     setBrandFilter("all");
     setTimeFilter("all");
     setMediaFilter("all");
@@ -1626,28 +1682,12 @@ export function AdVaultApp({ initialStatus }: AdVaultAppProps) {
   ]);
 
   const displayAdsTotal: number | null = useMemo(() => {
-    if (isAiSearchActive) return visibleAds.length;
+    if (isAiSearchActive || feedMode !== "all") return visibleAds.length;
+    // Server counts don't know about country targeting, so wait for the full catalog then
+    if (countryFilter !== "all" && !fullAdsLoaded) return null;
     if (!displayMarketCounts) return null;
-    if (marketFilter === "DK") return displayMarketCounts.dk;
-    if (marketFilter === "US") return displayMarketCounts.us;
     return displayMarketCounts.all;
-  }, [isAiSearchActive, visibleAds.length, displayMarketCounts, marketFilter]);
-
-  const availableAdCountries = useMemo(() => {
-    const counts = new Map<string, number>();
-    for (const ad of paidAds) {
-      const codes = new Set<string>();
-      for (const c of ad.targeted_countries || []) codes.add(c);
-      for (const b of ad.audience_breakdown || []) codes.add(b.country);
-      for (const code of codes) {
-        if (code) counts.set(code, (counts.get(code) || 0) + 1);
-      }
-    }
-    return Array.from(counts.entries())
-      .sort((a, b) => b[1] - a[1])
-      .slice(0, 12)
-      .map(([code, count]) => ({ ...getCountryDisplay(code), count }));
-  }, [paidAds]);
+  }, [isAiSearchActive, feedMode, visibleAds.length, displayMarketCounts, countryFilter, fullAdsLoaded]);
 
   const sortSelectOptions = useMemo<FlakeSelectOption[]>(
     () => [
@@ -2199,45 +2239,32 @@ export function AdVaultApp({ initialStatus }: AdVaultAppProps) {
                 </div>
               </div>
 
+              {/* Feed tabs sit above the filters */}
+              <FeedTabs
+                value={feedMode}
+                onChange={(mode) => {
+                  setFeedMode(mode);
+                  setVisibleLimit(48);
+                }}
+                counts={{
+                  following: followedBrandIds.size > 0 ? followingAds.length : null,
+                }}
+              />
+
               {/* UNIFIED FILTER BAR — Exact same layout & bordered pill design as Shops */}
               <div className="space-y-2.5 lg:flex lg:items-center lg:justify-between lg:gap-3 lg:space-y-0">
-                {/* Clean Segmented Market Control (Alle · DK · US & Global) */}
-                <div className="grid grid-cols-3 rounded-xl bg-[#EFEFF4] p-1 text-xs font-semibold lg:inline-flex lg:w-fit">
-                  {[
-                    { id: "ALL" as const, label: "Alle", count: displayMarketCounts?.all ?? null },
-                    { id: "DK" as const, label: "DK", count: displayMarketCounts?.dk ?? null },
-                    { id: "US" as const, label: "US & Global", count: displayMarketCounts?.us ?? null },
-                  ].map((m) => {
-                    const active = marketFilter === m.id;
-                    return (
-                      <button
-                        key={m.id}
-                        type="button"
-                        onClick={() => {
-                          setMarketFilter(m.id);
-                          setVisibleLimit(48);
-                        }}
-                        className={`inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 py-1.5 transition-all lg:px-3 ${
-                          active
-                            ? "bg-white text-[#0F172A] shadow-xs"
-                            : "text-[#64748B] hover:text-[#0F172A]"
-                        }`}
-                      >
-                        <span>{m.label}</span>
-                        <span
-                          className={`font-mono-num text-[10.5px] font-semibold ${
-                            active ? "text-[#475569]" : "text-[#94A3B8]"
-                          }`}
-                        >
-                          {m.count !== null ? (
-                            m.count.toLocaleString("fr-FR")
-                          ) : (
-                            <span className="inline-block h-2.5 w-7 animate-pulse rounded bg-[#E2E8F0] align-middle" />
-                          )}
-                        </span>
-                      </button>
-                    );
-                  })}
+                {/* Primary quick filters: Country (all countries, flag emoji) + Format */}
+                <div className="grid grid-cols-2 gap-2 lg:flex lg:items-center lg:gap-1.5">
+                  <CountrySelect
+                    value={countryFilter}
+                    onChange={(code) => patchAdFilters({ country: code })}
+                    ads={paidAds}
+                    triggerClassName="lg:max-w-[190px]"
+                  />
+                  <MediaSelect
+                    value={mediaFilter}
+                    onChange={(v) => patchAdFilters({ media: v })}
+                  />
                 </div>
 
                 {/* Right Bordered Controls: 2x2 symmetrical grid + full-width sort on mobile, single inline row on desktop */}
@@ -2281,7 +2308,6 @@ export function AdVaultApp({ initialStatus }: AdVaultAppProps) {
                       ref={rankTriggerRef}
                       type="button"
                       onClick={() => {
-                        setFiltersOpen(false);
                         setRankMinDraft(rankMin !== null ? String(rankMin) : "");
                         setRankMaxDraft(rankMax !== null ? String(rankMax) : "");
                         setRankOpen((v) => !v);
@@ -2378,447 +2404,12 @@ export function AdVaultApp({ initialStatus }: AdVaultAppProps) {
                     </FlakePopover>
                   </div>
 
-                  {/* Filters Popover (Format, bordered pill matching Shops) */}
-                  <div className="relative">
-                    <button
-                      ref={filtersTriggerRef}
-                      type="button"
-                      onClick={() => {
-                        setRankOpen(false);
-                        setFiltersOpen((v) => !v);
-                      }}
-                      className={`inline-flex w-full items-center justify-between gap-1.5 rounded-xl border bg-white px-3 py-2 text-[13px] font-medium transition-colors lg:w-auto lg:text-xs ${
-                        activeFilterCount > 0 || filtersOpen
-                          ? "border-[#CBD5E1] text-[#0F172A]"
-                          : "border-[#E6E9F0] text-[#334155] hover:border-[#CBD5E1]"
-                      }`}
-                    >
-                      <span className="inline-flex items-center gap-1.5">
-                        <ListFilter className="h-3.5 w-3.5 text-[#475569]" />
-                        <span>Filters</span>
-                        {activeFilterCount > 0 && (
-                          <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-[#0F172A] px-1 font-mono-num text-[10px] font-bold text-white">
-                            {activeFilterCount}
-                          </span>
-                        )}
-                      </span>
-                      <ChevronDown
-                        className={`h-3.5 w-3.5 shrink-0 text-[#64748B] transition-transform duration-150 ${
-                          filtersOpen ? "rotate-180" : ""
-                        }`}
-                      />
-                    </button>
-
-                    <FlakePopover
-                      open={filtersOpen}
-                      onOpenChange={setFiltersOpen}
-                      anchorRef={filtersTriggerRef}
-                      align="right"
-                      width={330}
-                      maxHeight={480}
-                    >
-                      <div className="workspace-scroll space-y-3.5 overflow-y-auto overscroll-contain p-3.5">
-                        {/* Format */}
-                        <div>
-                          <p className="mb-1.5 text-[10.5px] font-semibold uppercase tracking-wider text-[#64748B]">
-                            Format
-                          </p>
-                          <div className="grid grid-cols-4 gap-1 rounded-xl bg-[#F3F4F6] p-1 text-[11.5px] font-medium">
-                            {(
-                              [
-                                { id: "all", label: "Alle" },
-                                { id: "video", label: "Video" },
-                                { id: "image", label: "Image" },
-                                { id: "carousel", label: "Carousel" },
-                              ] as const
-                            ).map((fmt) => (
-                              <button
-                                key={fmt.id}
-                                type="button"
-                                onClick={() => {
-                                  setMediaFilter(fmt.id);
-                                  setVisibleLimit(48);
-                                }}
-                                className={`rounded-lg py-1 transition-all ${
-                                  mediaFilter === fmt.id
-                                    ? "bg-white font-semibold text-[#0F172A] shadow-xs"
-                                    : "text-[#64748B] hover:text-[#0F172A]"
-                                }`}
-                              >
-                                {fmt.label}
-                              </button>
-                            ))}
-                          </div>
-                        </div>
-
-                        {/* Platform */}
-                        <div>
-                          <p className="mb-1.5 text-[10.5px] font-semibold uppercase tracking-wider text-[#64748B]">
-                            Platform
-                          </p>
-                          <div className="flex flex-wrap gap-1.5 text-[11.5px] font-medium">
-                            {[
-                              { id: "all", label: "Alle" },
-                              { id: "Facebook", label: "Facebook" },
-                              { id: "Instagram", label: "Instagram" },
-                              { id: "Messenger", label: "Messenger" },
-                              { id: "Threads", label: "Threads" },
-                            ].map((p) => (
-                              <button
-                                key={p.id}
-                                type="button"
-                                onClick={() => {
-                                  setPlatformFilter(p.id);
-                                  setVisibleLimit(48);
-                                }}
-                                className={`rounded-lg border px-2.5 py-1 transition-colors ${
-                                  platformFilter === p.id
-                                    ? "border-[#0F172A] bg-[#0F172A] text-white"
-                                    : "border-[#E6E9F0] bg-white text-[#475569] hover:bg-[#F8FAFC]"
-                                }`}
-                              >
-                                {p.label}
-                              </button>
-                            ))}
-                          </div>
-                        </div>
-
-                        {/* Min. Real Reach */}
-                        <div>
-                          <p className="mb-1.5 text-[10.5px] font-semibold uppercase tracking-wider text-[#64748B]">
-                            Min. Reach (Meta)
-                          </p>
-                          <div className="grid grid-cols-5 gap-1 rounded-xl bg-[#F3F4F6] p-1 text-[11.5px] font-medium">
-                            {(
-                              [
-                                { id: "all", label: "Alle" },
-                                { id: "10k", label: "10K+" },
-                                { id: "50k", label: "50K+" },
-                                { id: "100k", label: "100K+" },
-                                { id: "500k", label: "500K+" },
-                              ] as const
-                            ).map((opt) => (
-                              <button
-                                key={opt.id}
-                                type="button"
-                                onClick={() => {
-                                  setMinReachFilter(opt.id);
-                                  setVisibleLimit(48);
-                                }}
-                                className={`rounded-lg py-1 transition-all ${
-                                  minReachFilter === opt.id
-                                    ? "bg-white font-semibold text-[#0F172A] shadow-xs"
-                                    : "text-[#64748B] hover:text-[#0F172A]"
-                                }`}
-                              >
-                                {opt.label}
-                              </button>
-                            ))}
-                          </div>
-                        </div>
-
-                        {/* Målgruppe: Køn */}
-                        <div>
-                          <p className="mb-1.5 text-[10.5px] font-semibold uppercase tracking-wider text-[#64748B]">
-                            Målgruppe · Køn
-                          </p>
-                          <div className="grid grid-cols-4 gap-1 rounded-xl bg-[#F3F4F6] p-1 text-[11.5px] font-medium">
-                            {(
-                              [
-                                { id: "all", label: "Alle" },
-                                { id: "Women", label: "Kvinder" },
-                                { id: "Men", label: "Mænd" },
-                                { id: "All", label: "Begge" },
-                              ] as const
-                            ).map((opt) => (
-                              <button
-                                key={opt.id}
-                                type="button"
-                                onClick={() => {
-                                  setGenderFilter(opt.id);
-                                  setVisibleLimit(48);
-                                }}
-                                className={`rounded-lg py-1 transition-all ${
-                                  genderFilter === opt.id
-                                    ? "bg-white font-semibold text-[#0F172A] shadow-xs"
-                                    : "text-[#64748B] hover:text-[#0F172A]"
-                                }`}
-                              >
-                                {opt.label}
-                              </button>
-                            ))}
-                          </div>
-                        </div>
-
-                        {/* Målgruppe: Aldersgruppe */}
-                        <div>
-                          <p className="mb-1.5 text-[10.5px] font-semibold uppercase tracking-wider text-[#64748B]">
-                            Målgruppe · Aldersgruppe
-                          </p>
-                          <div className="grid grid-cols-3 gap-1.5 text-[11.5px] font-medium">
-                            {(
-                              [
-                                { id: "all", label: "Alle aldre" },
-                                { id: "18-24", label: "18–24" },
-                                { id: "25-34", label: "25–34" },
-                                { id: "35-44", label: "35–44" },
-                                { id: "45-54", label: "45–54" },
-                                { id: "55+", label: "55+" },
-                              ] as const
-                            ).map((opt) => (
-                              <button
-                                key={opt.id}
-                                type="button"
-                                onClick={() => {
-                                  setAgeFilter(opt.id);
-                                  setVisibleLimit(48);
-                                }}
-                                className={`rounded-lg border px-2 py-1 transition-colors ${
-                                  ageFilter === opt.id
-                                    ? "border-[#0F172A] bg-[#0F172A] text-white"
-                                    : "border-[#E6E9F0] bg-white text-[#475569] hover:bg-[#F8FAFC]"
-                                }`}
-                              >
-                                {opt.label}
-                              </button>
-                            ))}
-                          </div>
-                        </div>
-
-                        {/* Land (from real Meta targeted / reached countries) */}
-                        {availableAdCountries.length > 0 && (
-                          <div>
-                            <p className="mb-1.5 text-[10.5px] font-semibold uppercase tracking-wider text-[#64748B]">
-                              Land (Reach)
-                            </p>
-                            <div className="flex flex-wrap gap-1.5 text-[11.5px] font-medium">
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setCountryFilter("all");
-                                  setVisibleLimit(48);
-                                }}
-                                className={`rounded-lg border px-2.5 py-1 transition-colors ${
-                                  countryFilter === "all"
-                                    ? "border-[#0F172A] bg-[#0F172A] text-white"
-                                    : "border-[#E6E9F0] bg-white text-[#475569] hover:bg-[#F8FAFC]"
-                                }`}
-                              >
-                                Alle
-                              </button>
-                              {availableAdCountries.map((c) => (
-                                <button
-                                  key={c.code}
-                                  type="button"
-                                  onClick={() => {
-                                    setCountryFilter(c.code);
-                                    setVisibleLimit(48);
-                                  }}
-                                  className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 transition-colors ${
-                                    countryFilter === c.code
-                                      ? "border-[#0F172A] bg-[#0F172A] text-white"
-                                      : "border-[#E6E9F0] bg-white text-[#475569] hover:bg-[#F8FAFC]"
-                                  }`}
-                                >
-                                  <span>{c.flag}</span>
-                                  <span>{c.code}</span>
-                                </button>
-                              ))}
-                            </div>
-                          </div>
-                        )}
-
-                        {/* Creative Format (AI Enrichment) */}
-                        <div>
-                          <p className="mb-1.5 text-[10.5px] font-semibold uppercase tracking-wider text-[#64748B]">
-                            Creative Format
-                          </p>
-                          <div className="flex flex-wrap gap-1.5 text-[11.5px] font-medium">
-                            {[
-                              "all",
-                              "UGC",
-                              "AI UGC",
-                              "AI Drama",
-                              "Claymation",
-                              "Pixar / 3D Animation",
-                              "Cartoon",
-                              "Realistic AI",
-                              "Founder Ad",
-                              "Offer Ad",
-                              "Product Demo",
-                              "Before & After",
-                              "Us vs Them",
-                            ].map((fmt) => (
-                              <button
-                                key={fmt}
-                                type="button"
-                                onClick={() => {
-                                  setCreativeFormatFilter(fmt);
-                                  setVisibleLimit(48);
-                                }}
-                                className={`rounded-lg border px-2.5 py-1 transition-colors ${
-                                  creativeFormatFilter === fmt
-                                    ? "border-[#0F172A] bg-[#0F172A] text-white"
-                                    : "border-[#E6E9F0] bg-white text-[#475569] hover:bg-[#F8FAFC]"
-                                }`}
-                              >
-                                {fmt === "all" ? "Alle" : fmt}
-                              </button>
-                            ))}
-                          </div>
-                        </div>
-
-                        {/* Funnel Stage (AI Enrichment) */}
-                        <div>
-                          <p className="mb-1.5 text-[10.5px] font-semibold uppercase tracking-wider text-[#64748B]">
-                            Funnel Stage
-                          </p>
-                          <div className="grid grid-cols-4 gap-1 rounded-xl bg-[#F3F4F6] p-1 text-[11.5px] font-medium">
-                            {(
-                              [
-                                { id: "all", label: "Alle" },
-                                { id: "TOF", label: "Top (TOF)" },
-                                { id: "MOF", label: "Mid (MOF)" },
-                                { id: "BOF", label: "Bot (BOF)" },
-                              ] as const
-                            ).map((opt) => (
-                              <button
-                                key={opt.id}
-                                type="button"
-                                onClick={() => {
-                                  setFunnelFilter(opt.id);
-                                  setVisibleLimit(48);
-                                }}
-                                className={`rounded-lg py-1 transition-all ${
-                                  funnelFilter === opt.id
-                                    ? "bg-white font-semibold text-[#0F172A] shadow-xs"
-                                    : "text-[#64748B] hover:text-[#0F172A]"
-                                }`}
-                              >
-                                {opt.label}
-                              </button>
-                            ))}
-                          </div>
-                        </div>
-
-                        {/* Awareness Level (AI Enrichment) */}
-                        <div>
-                          <p className="mb-1.5 text-[10.5px] font-semibold uppercase tracking-wider text-[#64748B]">
-                            Awareness Level
-                          </p>
-                          <div className="flex flex-wrap gap-1.5 text-[11.5px] font-medium">
-                            {[
-                              "all",
-                              "Unaware",
-                              "Problem Aware",
-                              "Solution Aware",
-                              "Product Aware",
-                              "Most Aware",
-                            ].map((lvl) => (
-                              <button
-                                key={lvl}
-                                type="button"
-                                onClick={() => {
-                                  setAwarenessFilter(lvl);
-                                  setVisibleLimit(48);
-                                }}
-                                className={`rounded-lg border px-2.5 py-1 transition-colors ${
-                                  awarenessFilter === lvl
-                                    ? "border-[#0F172A] bg-[#0F172A] text-white"
-                                    : "border-[#E6E9F0] bg-white text-[#475569] hover:bg-[#F8FAFC]"
-                                }`}
-                              >
-                                {lvl === "all" ? "Alle" : lvl}
-                              </button>
-                            ))}
-                          </div>
-                        </div>
-
-                        {/* Seasonal Sale Tags */}
-                        <div>
-                          <p className="mb-1.5 text-[10.5px] font-semibold uppercase tracking-wider text-[#64748B]">
-                            Seasonal Sales
-                          </p>
-                          <div className="flex flex-wrap gap-1.5 text-[11.5px] font-medium">
-                            {["all", "any", ...SEASONAL_SALE_TAGS].map((tag) => (
-                              <button
-                                key={tag}
-                                type="button"
-                                onClick={() => {
-                                  setSeasonalSaleFilter(tag);
-                                  setVisibleLimit(48);
-                                }}
-                                className={`rounded-lg border px-2.5 py-1 transition-colors ${
-                                  seasonalSaleFilter === tag
-                                    ? "border-[#0F172A] bg-[#0F172A] text-white"
-                                    : "border-[#E6E9F0] bg-white text-[#475569] hover:bg-[#F8FAFC]"
-                                }`}
-                              >
-                                {tag === "all"
-                                  ? "Alle"
-                                  : tag === "any"
-                                    ? "Alle seasonal sales"
-                                    : tag}
-                              </button>
-                            ))}
-                          </div>
-                        </div>
-
-                        {/* Scaled Ads Toggle */}
-                        <div className="flex items-center justify-between rounded-xl border border-[#ECEFF5] bg-[#FAFBFD] px-3 py-2">
-                          <div>
-                            <p className="text-[12px] font-semibold text-[#0F172A]">
-                              Kun skalerede ads
-                            </p>
-                            <p className="text-[10.5px] text-[#64748B]">
-                              3+ aktive duplikater
-                            </p>
-                          </div>
-                          <button
-                            type="button"
-                            role="switch"
-                            aria-checked={scaledOnly}
-                            onClick={() => {
-                              setScaledOnly((v) => !v);
-                              setVisibleLimit(48);
-                            }}
-                            className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${
-                              scaledOnly ? "bg-[#0027eb]" : "bg-[#CBD5E1]"
-                            }`}
-                          >
-                            <span
-                              className={`inline-block h-3.5 w-3.5 rounded-full bg-white shadow-xs transition-transform ${
-                                scaledOnly ? "translate-x-[18px]" : "translate-x-[3px]"
-                              }`}
-                            />
-                          </button>
-                        </div>
-
-                        {activeFilterCount > 0 && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setMediaFilter("all");
-                              setCreativeFormatFilter("all");
-                              setFunnelFilter("all");
-                              setAwarenessFilter("all");
-                              setSeasonalSaleFilter("all");
-                              setPlatformFilter("all");
-                              setCountryFilter("all");
-                              setGenderFilter("all");
-                              setAgeFilter("all");
-                              setMinReachFilter("all");
-                              setScaledOnly(false);
-                              setVisibleLimit(48);
-                            }}
-                            className="w-full rounded-xl border border-[#E6E9F0] py-1.5 text-xs font-semibold text-[#475569] hover:bg-[#F8FAFC] hover:text-[#0F172A]"
-                          >
-                            Nulstil filtre
-                          </button>
-                        )}
-                      </div>
-                    </FlakePopover>
-                  </div>
+                  {/* Everything else lives in the grouped Filters popover */}
+                  <AdvancedFiltersButton
+                    filters={adFilters}
+                    onChange={patchAdFilters}
+                    resultCount={isAiSearchActive || fullAdsLoaded ? visibleAds.length : null}
+                  />
 
                   {/* Sort (clean full-width row on mobile, compact right pill on desktop) */}
                   <div className="col-span-2 lg:col-span-1">
@@ -2849,6 +2440,86 @@ export function AdVaultApp({ initialStatus }: AdVaultAppProps) {
                   )}
                 </div>
               </div>
+
+              <ActiveFilterChips
+                filters={adFilters}
+                onChange={patchAdFilters}
+                brands={brands}
+                extraChips={
+                  rankMin !== null || rankMax !== null
+                    ? [
+                        {
+                          key: "rank",
+                          label: `Rank ${rankMin ?? 1}–${rankMax ?? "∞"}`,
+                          onRemove: () => {
+                            setRankMin(null);
+                            setRankMax(null);
+                            setRankMinDraft("");
+                            setRankMaxDraft("");
+                            setVisibleLimit(48);
+                          },
+                        },
+                      ]
+                    : []
+                }
+                onClearAll={resetAllAdsFilters}
+              />
+
+              {feedMode === "following" && suggestedBrandsToFollow.length > 0 && (
+                <div className="rounded-2xl border border-[#E6E9F0] bg-white p-4">
+                  <p className="text-[13px] font-semibold text-[#0F172A]">
+                    {followedBrandIds.size === 0
+                      ? "Følg brands for at se deres ads her"
+                      : "Flere brands du kan følge"}
+                  </p>
+                  <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
+                    {suggestedBrandsToFollow.map(({ brand, count }) => (
+                      <div
+                        key={brand.id}
+                        className="flex items-center justify-between gap-2 rounded-xl border border-[#ECEFF5] bg-[#FAFBFD] px-3 py-2"
+                      >
+                        <button
+                          type="button"
+                          data-no-glass="true"
+                          onClick={() => openShopAnalytics(brand.id)}
+                          className="flex min-w-0 items-center gap-2 text-left"
+                        >
+                          {brand.logo_url && !brand.logo_url.startsWith("data:,") ? (
+                            /* eslint-disable-next-line @next/next/no-img-element */
+                            <img
+                              src={brand.logo_url}
+                              alt=""
+                              className="h-7 w-7 shrink-0 rounded-full border border-[#ECEFF5] bg-white object-cover"
+                            />
+                          ) : (
+                            <span
+                              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[11px] font-bold text-white"
+                              style={{ backgroundColor: brand.avatar_color || "#0F172A" }}
+                            >
+                              {brand.name.slice(0, 1)}
+                            </span>
+                          )}
+                          <span className="min-w-0">
+                            <span className="block truncate text-[12.5px] font-semibold text-[#0F172A]">
+                              {brand.name}
+                            </span>
+                            <span className="block text-[11px] text-[#64748B]">{count} ads</span>
+                          </span>
+                        </button>
+                        <FollowBrandButton brandId={brand.id} size="sm" />
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {feedMode !== "all" && visibleAds.length === 0 && (
+                <p className="py-10 text-center text-sm text-[#64748B]">
+                  {feedMode === "trending"
+                    ? "Ingen trending ads matcher dine filtre lige nu."
+                    : "Ingen ads fra brands du følger matcher dine filtre."}
+                </p>
+              )}
 
               {/* KONVERT-STYLE 4-COLUMN HORIZONTAL MASONRY FEED */}
               <div className="grid grid-cols-1 items-start gap-3.5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">

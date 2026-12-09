@@ -205,10 +205,12 @@ function buildVideoSources(mediaUrl: string, nonce: number): string[] {
   const bust = (u: string) =>
     nonce > 0 ? `${u}${u.includes("?") ? "&" : "?"}r=${nonce}` : u;
   push(presigned);
+  // Fallback order matters: the public URL lives on a DIFFERENT host than the
+  // presigned one, so a stalled/busy connection pool doesn't block it too.
+  push(bust(mediaUrl));
   // Redirect route only helps when the server can presign; otherwise it just
   // bounces to the same public URL with an extra round-trip.
   if (isR2 && !r2PresignDisabled) push(toR2MediaProxyUrl(mediaUrl, nonce));
-  push(bust(mediaUrl));
   return list;
 }
 
@@ -341,6 +343,29 @@ const ReelSlide = React.memo(function ReelSlide({
     !logoFailed;
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  // When a <video> leaves the DOM (slide scrolled away or source switched),
+  // abort its download explicitly. iOS Safari otherwise keeps downloading the
+  // whole detached file, and R2 only speaks HTTP/1.1 (~6 sockets per host), so
+  // after a few swipes every socket is busy and the next video waits ~30s.
+  const attachVideoRef = useCallback((el: HTMLVideoElement | null) => {
+    videoRef.current = el;
+    if (!el) return;
+    return () => {
+      if (videoRef.current === el) videoRef.current = null;
+      // Only release once the element is really gone (StrictMode / ref
+      // re-attachment also runs this cleanup on a still-mounted element).
+      window.setTimeout(() => {
+        if (el.isConnected) return;
+        try {
+          el.pause();
+          el.removeAttribute("src");
+          el.load();
+        } catch {
+          // ignore teardown errors
+        }
+      }, 0);
+    };
+  }, []);
   const progressBarRef = useRef<HTMLDivElement | null>(null);
   const scrubTrackRef = useRef<HTMLDivElement | null>(null);
   const isScrubbingRef = useRef(false);
@@ -599,7 +624,7 @@ const ReelSlide = React.memo(function ReelSlide({
     };
   }, []);
 
-  // Stall recovery: only act when the network has made NO progress for 9s.
+  // Stall recovery: only act when the network has made NO progress for 5s.
   // A slow-but-downloading video keeps its source (switching restarts from 0).
   useEffect(() => {
     if (
@@ -618,7 +643,7 @@ const ReelSlide = React.memo(function ReelSlide({
     const interval = window.setInterval(() => {
       const vid = videoRef.current;
       if (!vid || vid.readyState >= 2) return;
-      if (performance.now() - lastNetProgressAtRef.current < 9000) return;
+      if (performance.now() - lastNetProgressAtRef.current < 5000) return;
       lastNetProgressAtRef.current = performance.now();
       const maxRetry = Math.max(0, videoSources.length - 1);
       if (videoRetry < maxRetry) {
@@ -934,7 +959,7 @@ const ReelSlide = React.memo(function ReelSlide({
         {/* Foreground Video (pre-buffered ahead of swipe, auto-retries via presign + backoff) */}
         {isVideo && shouldMountVideo && effectiveVideoUrl ? (
           <video
-            ref={videoRef}
+            ref={attachVideoRef}
             key={effectiveVideoUrl}
             src={effectiveVideoUrl}
             poster={posterLoaded && posterUrl ? posterUrl : undefined}
@@ -2293,7 +2318,8 @@ export function AdReelsView({
                 );
               }
               const isActiveReady = activeReadyIdx === activeIndex;
-              const shouldMountVideo = delta >= -1 && delta <= 1;
+              // Only the active and the next slide hold a <video> (and a socket).
+              const shouldMountVideo = delta === 0 || delta === 1;
               const preloadMode: "auto" | "metadata" | "none" =
                 delta === 0
                   ? "auto"

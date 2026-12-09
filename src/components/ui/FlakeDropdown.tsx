@@ -2,7 +2,7 @@
 
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { Check, ChevronDown } from "lucide-react";
+import { Check, ChevronDown, Search } from "lucide-react";
 
 const VIEWPORT_MARGIN = 12;
 const TRIGGER_GAP = 6;
@@ -252,6 +252,12 @@ export interface FlakeSelectOption {
   value: string;
   label: string;
   icon?: React.ReactNode;
+  /** Small right-aligned hint, e.g. an ad count. */
+  meta?: string;
+  /** Extra text matched by the search box (e.g. a country code). */
+  keywords?: string;
+  /** Renders a thin divider above this option. */
+  dividerBefore?: boolean;
 }
 
 export interface FlakeSelectProps {
@@ -265,6 +271,11 @@ export interface FlakeSelectProps {
   menuWidth?: number;
   isActive?: boolean;
   triggerClassName?: string;
+  /** Show a search box at the top of the menu (for long lists). */
+  searchable?: boolean;
+  searchPlaceholder?: string;
+  /** Label shown on the trigger instead of the selected option's label. */
+  triggerLabel?: React.ReactNode;
 }
 
 /**
@@ -283,9 +294,20 @@ export function FlakeSelect({
   menuWidth,
   isActive = false,
   triggerClassName = "",
+  searchable = false,
+  searchPlaceholder = "Søg…",
+  triggerLabel,
 }: FlakeSelectProps) {
   const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState("");
   const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const normalizedQuery = query.trim().toLowerCase();
+  const visibleOptions =
+    searchable && normalizedQuery
+      ? options.filter((opt) =>
+          `${opt.label} ${opt.keywords || ""}`.toLowerCase().includes(normalizedQuery)
+        )
+      : options;
 
   const selectedOption =
     options.find((opt) => opt.value === value) || options[0];
@@ -311,12 +333,15 @@ export function FlakeSelect({
         aria-label={ariaLabel}
         aria-haspopup="listbox"
         aria-expanded={open}
-        onClick={() => setOpen((v) => !v)}
+        onClick={() => {
+          setQuery("");
+          setOpen((v) => !v);
+        }}
         className={`${baseTriggerClass} ${triggerClassName}`}
       >
         <span className="flex min-w-0 items-center gap-1.5">
           {icon && <span className="shrink-0">{icon}</span>}
-          <span className="truncate">{selectedOption?.label}</span>
+          <span className="truncate">{triggerLabel ?? selectedOption?.label}</span>
         </span>
         <ChevronDown
           className={`h-3.5 w-3.5 shrink-0 text-[#64748B] transition-transform duration-150 ${
@@ -333,16 +358,39 @@ export function FlakeSelect({
         width={menuWidth}
         minWidth={variant === "bordered" ? 210 : 196}
       >
+        {searchable && (
+          <div className="border-b border-[#ECEFF5] p-2">
+            <label className="flex items-center gap-2 rounded-xl bg-[#F3F5F9] px-2.5 py-1.5">
+              <Search className="h-3.5 w-3.5 shrink-0 text-[#94A3B8]" />
+              <input
+                type="search"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder={searchPlaceholder}
+                aria-label={searchPlaceholder}
+                className="w-full bg-transparent text-[16px] text-[#0F172A] outline-none placeholder:text-[#94A3B8] sm:text-[13px]"
+              />
+            </label>
+          </div>
+        )}
         <div
           role="listbox"
           aria-label={ariaLabel}
           className="workspace-scroll overflow-y-auto overscroll-contain p-1.5"
         >
-          {options.map((opt) => {
+          {visibleOptions.length === 0 && (
+            <p className="px-3 py-4 text-center text-[12.5px] text-[#94A3B8]">
+              Ingen resultater
+            </p>
+          )}
+          {visibleOptions.map((opt) => {
             const active = opt.value === value;
             return (
+              <React.Fragment key={opt.value}>
+              {opt.dividerBefore && !normalizedQuery && (
+                <div className="mx-2 my-1 h-px bg-[#ECEFF5]" />
+              )}
               <button
-                key={opt.value}
                 type="button"
                 role="option"
                 aria-selected={active}
@@ -361,10 +409,16 @@ export function FlakeSelect({
                   {opt.icon && <span className="shrink-0">{opt.icon}</span>}
                   <span className="truncate">{opt.label}</span>
                 </span>
-                {active && (
-                  <Check className="h-3.5 w-3.5 shrink-0 text-[#0027eb]" />
-                )}
+                <span className="flex shrink-0 items-center gap-1.5">
+                  {opt.meta && (
+                    <span className="font-mono-num text-[11px] font-medium text-[#94A3B8]">
+                      {opt.meta}
+                    </span>
+                  )}
+                  {active && <Check className="h-3.5 w-3.5 text-[#0027eb]" />}
+                </span>
               </button>
+              </React.Fragment>
             );
           })}
         </div>
