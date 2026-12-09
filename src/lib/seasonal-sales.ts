@@ -108,7 +108,30 @@ export function detectSeasonalSaleFromText(text: string): AdSeasonalSale | null 
   return null;
 }
 
+// Regex-scanning every transcript is expensive and runs several times per ad
+// (Shorts feed build, tab filtering, Explore filters/search). Ad objects are
+// replaced, never mutated, when they change, so caching per object is safe.
+const seasonalCache = new WeakMap<
+  object,
+  { analysis: unknown; result: AdSeasonalSale | null }
+>();
+
 export function detectSeasonalSale(
+  ad: Partial<Ad>,
+  analysis?: Partial<AdAiAnalysis> | null
+): AdSeasonalSale | null {
+  if (analysis === undefined || analysis === ad.ai_analysis) {
+    const hit = seasonalCache.get(ad);
+    // Re-check when ai_analysis was swapped in place (server-side enrichment)
+    if (hit && hit.analysis === ad.ai_analysis) return hit.result;
+    const result = detectSeasonalSaleUncached(ad, ad.ai_analysis);
+    seasonalCache.set(ad, { analysis: ad.ai_analysis, result });
+    return result;
+  }
+  return detectSeasonalSaleUncached(ad, analysis);
+}
+
+function detectSeasonalSaleUncached(
   ad: Partial<Ad>,
   analysis?: Partial<AdAiAnalysis> | null
 ): AdSeasonalSale | null {

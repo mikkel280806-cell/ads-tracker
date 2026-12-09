@@ -136,12 +136,6 @@ function notifyR2PresignListeners() {
   for (const fn of r2PresignListeners) fn();
 }
 
-function isR2Pending(url?: string | null): boolean {
-  const key = extractR2KeyFromUrl(url);
-  if (!key || r2PresignDisabled) return false;
-  return r2PresignInflight.has(key) && !getCachedDirectR2Url(url);
-}
-
 function requestR2Presign(urls: Array<string | null | undefined>): void {
   if (typeof window === "undefined" || r2PresignDisabled) return;
   const keys: string[] = [];
@@ -188,11 +182,15 @@ function requestR2Presign(urls: Array<string | null | undefined>): void {
   }
 }
 
-/** Best URL for a raw media URL right now (presigned R2 if cached). */
+/**
+ * URL to preload/play first. The public R2 URL is stable and served with
+ * `Cache-Control: immutable`, so the browser's disk cache hits on every revisit
+ * and no signing round-trip is needed. Presigned URLs change every session
+ * (always a cache miss) and are only used as a fallback host.
+ */
 function resolveFastMediaUrl(url?: string | null): string | null {
   const clean = (url || "").trim();
-  if (!clean) return null;
-  return getCachedDirectR2Url(clean) || clean;
+  return clean || null;
 }
 
 function buildVideoSources(mediaUrl: string, nonce: number): string[] {
@@ -204,10 +202,11 @@ function buildVideoSources(mediaUrl: string, nonce: number): string[] {
   const isR2 = Boolean(extractR2KeyFromUrl(mediaUrl));
   const bust = (u: string) =>
     nonce > 0 ? `${u}${u.includes("?") ? "&" : "?"}r=${nonce}` : u;
-  push(presigned);
-  // Fallback order matters: the public URL lives on a DIFFERENT host than the
-  // presigned one, so a stalled/busy connection pool doesn't block it too.
+  // Public URL first: instant (no presign wait) and cacheable across sessions.
+  // The presigned URL lives on a DIFFERENT host, so if the public host is slow
+  // or throttled, the fallback doesn't share its busy connection pool.
   push(bust(mediaUrl));
+  push(presigned);
   // Redirect route only helps when the server can presign; otherwise it just
   // bounces to the same public URL with an extra round-trip.
   if (isR2 && !r2PresignDisabled) push(toR2MediaProxyUrl(mediaUrl, nonce));
@@ -248,6 +247,8 @@ function getPosterCandidates(ad: Ad, slideIdx: number): string[] {
   // then /api/r2-media, then direct URL & /api/media-proxy fallback.
   const candidates: string[] = [];
   for (const url of raw) {
+    // Stable public URL first (browser-cacheable), signed host as fallback.
+    candidates.push(url);
     const directPresigned = getCachedDirectR2Url(url);
     if (directPresigned) {
       candidates.push(directPresigned);
@@ -256,7 +257,6 @@ function getPosterCandidates(ad: Ad, slideIdx: number): string[] {
     if (r2Poster && !directPresigned) {
       candidates.push(r2Poster);
     }
-    candidates.push(url);
     if (url.startsWith("https://") || url.startsWith("http://")) {
       candidates.push(`/api/media-proxy?url=${encodeURIComponent(url)}`);
     }
@@ -408,29 +408,10 @@ const ReelSlide = React.memo(function ReelSlide({
   const activeMediaUrl = activeSlide ? activeSlide.media_url : ad.media_url;
   const isVideoSlide = isVideoMediaUrl(activeMediaUrl);
   const isVideo = isVideoSlide && !videoFailed;
-  // Media gate: wait (max ~1.6s) for this slide's R2 presigns before choosing
-  // sources, then LOCK them. Later presign batches never swap the src of a
-  // loading/playing video (that restart was the main cause of stuck videos).
-  const gateId = `${ad.id}|${safeSlideIdx}|${reloadNonce}`;
-  // signedVersion only exists to re-render this memoized slide when presigns land.
+  // Sources are chosen immediately from the public URL (no presign wait) and
+  // locked per slide; signedVersion only re-renders when fallback presigns land.
   void signedVersion;
-  const presignPending =
-    isR2Pending(activeMediaUrl) ||
-    isR2Pending(activeSlide?.thumbnail_url) ||
-    isR2Pending(ad.thumbnail_url) ||
-    isR2Pending(ad.fallback_image_url);
-  const [openGateId, setOpenGateId] = useState<string | null>(null);
-  const [timedOutGateId, setTimedOutGateId] = useState<string | null>(null);
-  const gateOpen =
-    openGateId === gateId || !presignPending || timedOutGateId === gateId;
-  if (gateOpen && openGateId !== gateId) {
-    setOpenGateId(gateId);
-  }
-  useEffect(() => {
-    if (!presignPending || openGateId === gateId) return;
-    const timer = window.setTimeout(() => setTimedOutGateId(gateId), 1600);
-    return () => window.clearTimeout(timer);
-  }, [presignPending, openGateId, gateId]);
+  const gateOpen = true;
 
   const posterCandidates = useMemo(
     () => (gateOpen ? getPosterCandidates(ad, safeSlideIdx) : []),
@@ -2038,7 +2019,7 @@ export function AdReelsView({
   // Priority-gated background preloading: runs ONLY after active slide has its first frame
   useEffect(() => {
     if (activeReadyIdx !== activeIndex) return;
-    preloadReelsWindow(feedAds, activeIndex, 3, 0, resolveFastMediaUrl);
+    preloadReelsWindow(feedAds, activeIndex, 6, 2, resolveFastMediaUrl);
   }, [feedAds, activeIndex, activeReadyIdx]);
 
   const handleTogglePlayPause = useCallback(() => {
@@ -2317,14 +2298,14 @@ export function AdReelsView({
                   />
                 );
               }
-              const isActiveReady = activeReadyIdx === activeIndex;
               // Only the active and the next slide hold a <video> (and a socket).
               const shouldMountVideo = delta === 0 || delta === 1;
               const preloadMode: "auto" | "metadata" | "none" =
                 delta === 0
                   ? "auto"
                   : delta === 1
-                    ? isActiveReady && !isConstrained
+                    ? // TikTok-style: buffer the next video right away on good networks
+                      !isConstrained
                       ? "auto"
                       : "metadata"
                     : delta === -1

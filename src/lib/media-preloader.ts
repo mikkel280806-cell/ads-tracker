@@ -19,7 +19,7 @@ let activeVideos = 0;
 const MAX_CONCURRENT_VIDEOS = 1;
 
 const DEFAULT_VIDEO_PREFETCH_BYTES = 262_144; // 256KB for grid cards
-const REELS_VIDEO_PREFETCH_BYTES = 393_216; // 384KB covers moov atom + opening GOP frames
+const REELS_VIDEO_PREFETCH_BYTES = 786_432; // ~3.5s at 1.7 Mbps: moov atom + first seconds
 
 interface NetworkConnectionLike {
   saveData?: boolean;
@@ -150,9 +150,10 @@ export function preloadFeedWindow(
 /**
  * Instagram-style multi-tier Reels preloader:
  * - Decodes poster images + brand logos for the next 6 slides ahead.
- * - Pre-warms opening 384KB video buffers strictly for slides beyond the
- *   actively mounted `<video preload="auto">` window (indices +3..+4, up to 2 videos)
- *   so background Range requests never contend with the active playing video.
+ * - Pre-warms the opening bytes of the videos right after the mounted
+ *   `<video>` window (active + next), i.e. +2 and +3. Besides the browser
+ *   cache this pulls the object into Cloudflare's edge, so the real request
+ *   is an edge hit instead of an R2 origin fetch when the user swipes there.
  */
 export function preloadReelsWindow(
   ads: Ad[],
@@ -182,9 +183,9 @@ export function preloadReelsWindow(
   // Skip Range video prefetch entirely on Data Saver / 2G connections
   if (isConstrainedNetwork() || videoRangeLookahead <= 0) return;
 
-  // Warm 384KB opening segment strictly beyond mounted `<video>` slides (+3..+4)
+  // Warm the opening segment just beyond the mounted `<video>` slides (+2..)
   let warmedVideos = 0;
-  const videoStart = Math.max(0, activeIndex + 3);
+  const videoStart = Math.max(0, activeIndex + 2);
   const videoEnd = Math.min(ads.length, activeIndex + 10);
   for (let i = videoStart; i < videoEnd && warmedVideos < videoRangeLookahead; i++) {
     const ad = ads[i];
@@ -193,7 +194,7 @@ export function preloadReelsWindow(
         ? ad.carousel_cards[0]?.media_url
         : ad.media_url;
     if (firstSlideUrl && /\.(mp4|webm|mov|m4v)(\?|$)/i.test(firstSlideUrl)) {
-      preloadVideo(firstSlideUrl, REELS_VIDEO_PREFETCH_BYTES);
+      preloadVideo(resolveUrl(firstSlideUrl) || firstSlideUrl, REELS_VIDEO_PREFETCH_BYTES);
       warmedVideos++;
     }
   }

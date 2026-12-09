@@ -77,6 +77,8 @@ import {
 import { useFollowedBrands } from "@/lib/followed-brands";
 import { sanitizeBrandProducts } from "@/lib/product-sanitizer";
 import { ShopsTableView } from "./ShopsTableView";
+
+const MemoShopsTableView = React.memo(ShopsTableView);
 import { ShopAnalyticsView } from "./ShopAnalyticsView";
 import { SidebarPixelWave } from "./SidebarPixelWave";
 import { McpModal } from "./McpModal";
@@ -778,6 +780,22 @@ export function AdVaultApp({ initialStatus }: AdVaultAppProps) {
     });
   };
 
+  // Stable identities for the memoized Shops table: opening Shorts (or any
+  // other app-level state change) must not re-render all shop cards.
+  const latestShopHandlersRef = useRef<{
+    add: (brand: Brand, discoveredAds?: Ad[]) => void;
+    toggleFolder: (brandId: string, boardId: string) => void;
+  } | null>(null);
+  const stableAddBrandWithAds = useCallback(
+    (brand: Brand, discoveredAds?: Ad[]) => latestShopHandlersRef.current?.add(brand, discoveredAds),
+    []
+  );
+  const stableToggleBrandFolder = useCallback(
+    (brandId: string, boardId: string) =>
+      latestShopHandlersRef.current?.toggleFolder(brandId, boardId),
+    []
+  );
+
   const handleAddBrandWithAds = (brand: Brand, discoveredAds: Ad[] = []) => {
     const cleanDiscovered = dedupeAds(discoveredAds);
     setBrands((prev) => [brand, ...prev.filter((b) => b.id !== brand.id)]);
@@ -795,6 +813,13 @@ export function AdVaultApp({ initialStatus }: AdVaultAppProps) {
       ads: cleanDiscovered,
     });
   };
+
+  useEffect(() => {
+    latestShopHandlersRef.current = {
+      add: handleAddBrandWithAds,
+      toggleFolder: handleToggleBrandFolder,
+    };
+  });
 
   const handleCreateBoard = (
     name: string,
@@ -2155,13 +2180,13 @@ export function AdVaultApp({ initialStatus }: AdVaultAppProps) {
 
           {view === "shops" && (
             <div className={selectedShop ? "hidden" : undefined}>
-              <ShopsTableView
+              <MemoShopsTableView
                 brands={brands}
                 ads={ads}
                 boards={boards}
                 onOpenShop={openShopAnalytics}
-                onAddBrand={handleAddBrandWithAds}
-                onToggleBrandFolder={handleToggleBrandFolder}
+                onAddBrand={stableAddBrandWithAds}
+                onToggleBrandFolder={stableToggleBrandFolder}
               />
             </div>
           )}
