@@ -1,4 +1,5 @@
 import { getSupabaseServerClient } from "@/lib/supabase";
+import { sanitizeBrandProducts } from "@/lib/product-sanitizer";
 import { SEED_ADS, SEED_BRANDS } from "@/lib/seed-data";
 import { dedupeAds, getActiveDays, isDedicatedLandingPage } from "@/lib/url-parser";
 import { classifyFunnelType } from "@/lib/ad-analyzer";
@@ -492,7 +493,7 @@ export async function loadAllBrands(): Promise<Brand[]> {
     }
 
     const result = res.data
-      .map((r) => r.payload as Brand)
+      .map((r) => sanitizeBrandProducts(r.payload as Brand))
       .filter((b) => b && b.id !== CUSTOM_MEDIA_BRAND_ID && b.is_tracked !== false);
 
     mcpCache.brands = { value: result, expiresAt: Date.now() + CACHE_TTL_MS };

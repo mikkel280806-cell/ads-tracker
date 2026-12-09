@@ -75,6 +75,7 @@ import {
   type AdFeedMode,
 } from "./AdFilterControls";
 import { useFollowedBrands } from "@/lib/followed-brands";
+import { sanitizeBrandProducts } from "@/lib/product-sanitizer";
 import { ShopsTableView } from "./ShopsTableView";
 import { ShopAnalyticsView } from "./ShopAnalyticsView";
 import { SidebarPixelWave } from "./SidebarPixelWave";
@@ -337,7 +338,7 @@ export function AdVaultApp({ initialStatus }: AdVaultAppProps) {
               });
             const existingIds = new Set(refreshed.map((b) => b.id));
             const newSeedBrands = SEED_BRANDS.filter((b) => !existingIds.has(b.id));
-            setBrands([...newSeedBrands, ...refreshed]);
+            setBrands([...newSeedBrands, ...refreshed].map(sanitizeBrandProducts));
           }
         }
         if (savedAds) {
@@ -393,7 +394,7 @@ export function AdVaultApp({ initialStatus }: AdVaultAppProps) {
           if (cancelled || !data) return;
           if (data.synced) {
             if (Array.isArray(data.brands) && data.brands.length > 0) {
-              setBrands(data.brands);
+              setBrands((data.brands as Brand[]).map(sanitizeBrandProducts));
             }
             if (Array.isArray(data.folders)) {
               setBoards(ensureLikesFolder(data.folders));
@@ -1712,7 +1713,7 @@ export function AdVaultApp({ initialStatus }: AdVaultAppProps) {
           <img
             src={b.logo_url}
             alt=""
-            className="h-4 w-4 rounded-full border border-[#ECEFF5] bg-white object-cover"
+            className="h-4 w-4 rounded-full border border-[#ECEFF5] bg-white object-contain p-px"
           />
         ) : (
           <span
@@ -2489,7 +2490,7 @@ export function AdVaultApp({ initialStatus }: AdVaultAppProps) {
                             <img
                               src={brand.logo_url}
                               alt=""
-                              className="h-7 w-7 shrink-0 rounded-full border border-[#ECEFF5] bg-white object-cover"
+                              className="h-7 w-7 shrink-0 rounded-full border border-[#ECEFF5] bg-white object-contain p-px"
                             />
                           ) : (
                             <span

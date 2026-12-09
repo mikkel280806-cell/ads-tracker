@@ -1,4 +1,5 @@
 import { after, NextRequest, NextResponse } from "next/server";
+import { sanitizeBrandProducts } from "@/lib/product-sanitizer";
 import { getSupabaseServerClient } from "@/lib/supabase";
 import { SEED_ADS, SEED_BRANDS } from "@/lib/seed-data";
 import {
@@ -366,7 +367,7 @@ export async function GET(request: NextRequest) {
       }
 
       const brands = (brandsRes.data || [])
-        .map((r) => r.payload as Brand)
+        .map((r) => sanitizeBrandProducts(r.payload as Brand))
         .filter((b) => b && b.id !== CUSTOM_MEDIA_BRAND_ID && b.is_tracked !== false);
       const folders = await ensureLikesFolderInDb(
         supabase,
@@ -429,7 +430,7 @@ export async function GET(request: NextRequest) {
     }
 
     let brands = (brandsRes.data || [])
-      .map((r) => r.payload as Brand)
+      .map((r) => sanitizeBrandProducts(r.payload as Brand))
       .filter((b) => b && b.id !== CUSTOM_MEDIA_BRAND_ID && b.is_tracked !== false);
     let ads = (adsRes.data || []).map((r) => r.payload as Ad);
     const folders = await ensureLikesFolderInDb(

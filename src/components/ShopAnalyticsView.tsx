@@ -1063,7 +1063,7 @@ export function ShopAnalyticsView({
                   src={brand.logo_url}
                   alt={brand.name}
                   onError={() => setLogoFailed(true)}
-                  className="h-full w-full object-cover"
+                  className="h-full w-full object-contain p-1"
                 />
               ) : (
                 <span className="font-display text-sm font-bold text-[#334155]">

@@ -624,7 +624,7 @@ export function MessagesView({
                                   <img
                                     src={snap.logo_url}
                                     alt={snap.title}
-                                    className="h-full w-full object-cover"
+                                    className="h-full w-full object-contain p-px"
                                   />
                                 ) : (
                                   <Store className="h-4 w-4 text-[#475569]" />
@@ -800,7 +800,7 @@ export function MessagesView({
                             <img
                               src={b.logo_url}
                               alt={b.name}
-                              className="h-9 w-9 shrink-0 rounded-lg object-cover"
+                              className="h-9 w-9 shrink-0 rounded-lg object-contain p-px"
                             />
                           ) : (
                             <span
