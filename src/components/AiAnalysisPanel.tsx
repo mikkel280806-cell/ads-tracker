@@ -2,7 +2,7 @@
 
 import React, { useEffect, useRef, useState } from "react";
 import {
-  Brain,
+  Sparkles,
   ChevronDown,
   ChevronUp,
   Eye,
@@ -410,7 +410,7 @@ function AnalysisSkeleton() {
       <div className="rounded-2xl border border-[#ECEFF5] bg-white p-4">
         <div className="mb-4 flex items-center justify-between">
           <div className="flex items-center gap-2">
-            <Brain className="h-4 w-4 text-[#0F172A]" />
+            <Sparkles className="h-4 w-4 text-[#0027eb]" />
             <h3 className="font-display text-[14px] font-bold text-[#0F172A]">
               AI Analysis
             </h3>
@@ -689,7 +689,7 @@ export function AiAnalysisPanel({ ad, onUpdateAd }: AiAnalysisPanelProps) {
       {/* Main AI Analysis Radar + Content Style Card */}
       <div className="rounded-2xl border border-[#ECEFF5] bg-white p-4">
         <div className="mb-3 flex items-center gap-2">
-          <Brain className="h-4 w-4 text-[#0F172A]" />
+          <Sparkles className="h-4 w-4 text-[#0027eb]" />
           <h3 className="font-display text-[14px] font-bold text-[#0F172A]">
             AI Analysis
           </h3>
