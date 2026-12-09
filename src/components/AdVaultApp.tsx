@@ -60,10 +60,10 @@ import {
   adMatchesAgeBucket,
   summarizeAdAudience,
 } from "@/lib/audience-insights";
-import { preloadFeedWindow } from "@/lib/media-preloader";
+import { clearPreloadQueues, preloadFeedWindow } from "@/lib/media-preloader";
 import { AdCard } from "./AdCard";
 import { AdDetailSheet } from "./AdDetailSheet";
-import { AdReelsView } from "./AdReelsView";
+import { AdReelsView, prewarmReels } from "./AdReelsView";
 import { CollectionsView } from "./CollectionsView";
 import {
   ActiveFilterChips,
@@ -1484,9 +1484,10 @@ export function AdVaultApp({ initialStatus }: AdVaultAppProps) {
 
   // Predictive Instagram/TikTok-style media lookahead for Explore feed
   useEffect(() => {
-    if (view !== "explore" || visibleAds.length === 0) return;
+    if (view !== "explore" || reelsOpen || visibleAds.length === 0) return;
     preloadFeedWindow(visibleAds, Math.max(0, visibleLimit - 48), 40, 6);
-  }, [view, visibleAds, visibleLimit]);
+  }, [view, reelsOpen, visibleAds, visibleLimit]);
+
 
   // Bulletproof seamless infinite scroll for Explore (both IntersectionObserver + passive scroll listener)
   useEffect(() => {
@@ -1584,6 +1585,37 @@ export function AdVaultApp({ initialStatus }: AdVaultAppProps) {
       ),
     [dedupedAds]
   );
+
+  // Shorts plays the current Explore selection when it has videos
+  const reelsAds = useMemo(
+    () => (visibleAds.some(isReelEligibleAd) ? visibleAds : paidAds),
+    [visibleAds, paidAds]
+  );
+
+  // Build the opening Shorts feed and start loading its first videos while the
+  // app is idle, so tapping Shorts plays from cache (TikTok-style warm start).
+  // Waits for the catalog to settle so a streaming update doesn't redo it.
+  useEffect(() => {
+    if (reelsOpen || reelsAds.length === 0) return;
+    let idleHandle: number | null = null;
+    const timer = window.setTimeout(() => {
+      const ric = (
+        window as unknown as {
+          requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+        }
+      ).requestIdleCallback;
+      const run = () => prewarmReels(reelsAds, brands, adRankIndex);
+      if (typeof ric === "function") idleHandle = ric(run, { timeout: 3000 });
+      else run();
+    }, 1500);
+    return () => {
+      window.clearTimeout(timer);
+      const cic = (
+        window as unknown as { cancelIdleCallback?: (handle: number) => void }
+      ).cancelIdleCallback;
+      if (idleHandle !== null && typeof cic === "function") cic(idleHandle);
+    };
+  }, [reelsOpen, reelsAds, brands, adRankIndex]);
   const dkAdsCount = useMemo(
     () => paidAds.filter((a) => a.market === "DK").length,
     [paidAds]
@@ -2682,6 +2714,8 @@ export function AdVaultApp({ initialStatus }: AdVaultAppProps) {
         userInitials={navUser.initials}
         onSelect={(target: MobileNavTarget) => {
           if (target === "reels") {
+            // Free the sockets queued Explore preloads would take from Shorts
+            clearPreloadQueues();
             setReelsOpen(true);
             return;
           }
@@ -2698,7 +2732,7 @@ export function AdVaultApp({ initialStatus }: AdVaultAppProps) {
       {/* INSTAGRAM REELS / SHORTS VERTICAL AD PLAYER */}
       {reelsOpen && (
         <AdReelsView
-          ads={visibleAds.some(isReelEligibleAd) ? visibleAds : paidAds}
+          ads={reelsAds}
           brands={brands}
           boards={boards}
           rankIndex={adRankIndex}

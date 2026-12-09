@@ -21,7 +21,11 @@ import {
   X,
 } from "lucide-react";
 import type { AdRankingMeta } from "@/lib/ad-ranking";
-import { isConstrainedNetwork, preloadReelsWindow } from "@/lib/media-preloader";
+import {
+  isConstrainedNetwork,
+  prewarmReelsStart,
+  preloadReelsWindow,
+} from "@/lib/media-preloader";
 import {
   buildReelsFeed,
   isAdAllowedInReelsTab,
@@ -39,6 +43,59 @@ import { flattenFoldersForPicker } from "@/lib/folder-tree";
 import { getActiveDays, isVideoMediaUrl } from "@/lib/url-parser";
 import { AiAnalysisPanel } from "./AiAnalysisPanel";
 import { ShareToColleagueSheet } from "./ShareToColleagueSheet";
+
+// ---------------------------------------------------------------------------
+// Prewarm: the app builds the opening Shorts feed while idle (before the user
+// taps Shorts) and starts loading its first videos, so opening is instant.
+// ---------------------------------------------------------------------------
+interface PrewarmedReelsFeed {
+  ads: Ad[];
+  brands: Brand[];
+  rankIndex: Map<string, AdRankingMeta>;
+  seed: number;
+  profile: ReelsTasteProfile;
+  ids: string[];
+}
+let prewarmedReelsFeed: PrewarmedReelsFeed | null = null;
+
+function computeReelsStart(
+  ads: Ad[],
+  brands: Brand[],
+  rankIndex: Map<string, AdRankingMeta>
+): PrewarmedReelsFeed {
+  const seed = Math.floor(Math.random() * 1_000_000) + 1;
+  const profile = loadTasteProfile(ads, brands);
+  const ids = buildReelsFeed({
+    tab: "for-you",
+    ads,
+    brands,
+    rankIndex,
+    profile,
+    sessionSeed: seed,
+  }).map((a) => a.id);
+  return { ads, brands, rankIndex, seed, profile, ids };
+}
+
+export function prewarmReels(
+  ads: Ad[],
+  brands: Brand[],
+  rankIndex: Map<string, AdRankingMeta>
+): void {
+  if (typeof window === "undefined" || ads.length === 0) return;
+  const prev = prewarmedReelsFeed;
+  if (prev && prev.ads === ads && prev.brands === brands && prev.rankIndex === rankIndex) {
+    return;
+  }
+  const next = computeReelsStart(ads, brands, rankIndex);
+  prewarmedReelsFeed = next;
+  const byId = new Map(ads.map((a) => [a.id, a]));
+  const first: Ad[] = [];
+  for (const id of next.ids.slice(0, 4)) {
+    const a = byId.get(id);
+    if (a) first.push(a);
+  }
+  prewarmReelsStart(first, resolveFastMediaUrl);
+}
 
 interface AdReelsViewProps {
   ads: Ad[];
@@ -1431,16 +1488,18 @@ export function AdReelsView({
   const adsById = useMemo(() => new Map(ads.map((a) => [a.id, a])), [ads]);
 
   const [{ initialProfile, initialIds, initialSeed }] = useState(() => {
-    const seed = Math.floor(Math.random() * 1_000_000) + 1;
-    const profile = loadTasteProfile(ads, brands);
-    const ids = buildReelsFeed({
-      tab: "for-you",
-      ads,
-      brands,
-      rankIndex,
-      profile,
-      sessionSeed: seed,
-    }).map((a) => a.id);
+    // Reuse the feed the app prewarmed while idle (same inputs only), so the
+    // first slides are exactly the ones whose videos are already loading.
+    const cached = prewarmedReelsFeed;
+    prewarmedReelsFeed = null;
+    const start =
+      cached &&
+      cached.ads === ads &&
+      cached.brands === brands &&
+      cached.rankIndex === rankIndex
+        ? cached
+        : computeReelsStart(ads, brands, rankIndex);
+    const { seed, profile, ids } = start;
     // Kick off presigning for the first slides during the very first render, so
     // the first video starts on a direct R2 URL instead of waiting for an effect.
     const byId = new Map(ads.map((a) => [a.id, a]));

@@ -68,13 +68,15 @@ function drainImageQueue(): void {
   }
 }
 
-export function preloadImage(url?: string | null): void {
+export function preloadImage(url?: string | null, priority = false): void {
   if (typeof window === "undefined" || !url || !url.startsWith("http")) return;
   if (preloadedImages.has(url)) return;
   preloadedImages.add(url);
   // Keep queue bounded so rapid filter switches don't stall on stale images
   if (imageQueue.length > 48) imageQueue.splice(0, imageQueue.length - 48);
-  imageQueue.push(url);
+  // Shorts preloads jump ahead of queued Explore grid images
+  if (priority) imageQueue.unshift(url);
+  else imageQueue.push(url);
   drainImageQueue();
 }
 
@@ -108,15 +110,61 @@ function drainVideoQueue(): void {
 
 export function preloadVideo(
   url?: string | null,
-  bytes: number = DEFAULT_VIDEO_PREFETCH_BYTES
+  bytes: number = DEFAULT_VIDEO_PREFETCH_BYTES,
+  priority = false
 ): void {
   if (typeof window === "undefined" || !url || !url.startsWith("http")) return;
   if (!/\.(mp4|webm|mov|m4v)(\?|$)/i.test(url)) return;
   if (preloadedVideos.has(url)) return;
   preloadedVideos.add(url);
   if (videoQueue.length > 16) videoQueue.splice(0, videoQueue.length - 16);
-  videoQueue.push({ url, bytes });
+  if (priority) videoQueue.unshift({ url, bytes });
+  else videoQueue.push({ url, bytes });
   drainVideoQueue();
+}
+
+/**
+ * Drop every queued (not yet started) preload, e.g. when Shorts opens: the
+ * Explore grid behind it must not hold sockets the active video needs.
+ * Dropped URLs can be queued again later.
+ */
+export function clearPreloadQueues(): void {
+  for (const url of imageQueue.splice(0)) preloadedImages.delete(url);
+  for (const job of videoQueue.splice(0)) preloadedVideos.delete(job.url);
+}
+
+/**
+ * Warm the very first Shorts slides before the user opens Shorts, so the
+ * first video starts from cache instead of the network.
+ */
+export function prewarmReelsStart(
+  ads: Ad[],
+  resolveUrl: (url?: string | null) => string | null | undefined = (u) => u
+): void {
+  if (typeof window === "undefined" || ads.length === 0) return;
+  const constrained = isConstrainedNetwork();
+  let warmedVideos = 0;
+  for (let i = 0; i < Math.min(ads.length, 4); i++) {
+    const ad = ads[i];
+    preloadImage(
+      resolveUrl(ad.thumbnail_url || ad.fallback_image_url) || undefined,
+      i < 2
+    );
+    if (ad.brand_logo_url) preloadImage(ad.brand_logo_url);
+    if (constrained || warmedVideos >= 2) continue;
+    const firstSlideUrl =
+      Array.isArray(ad.carousel_cards) && ad.carousel_cards.length >= 2
+        ? ad.carousel_cards[0]?.media_url
+        : ad.media_url;
+    if (firstSlideUrl && /\.(mp4|webm|mov|m4v)(\?|$)/i.test(firstSlideUrl)) {
+      // First video gets ~7s, the second ~3.5s
+      preloadVideo(
+        resolveUrl(firstSlideUrl) || firstSlideUrl,
+        warmedVideos === 0 ? REELS_VIDEO_PREFETCH_BYTES * 2 : REELS_VIDEO_PREFETCH_BYTES
+      );
+      warmedVideos++;
+    }
+  }
 }
 
 export function preloadFeedWindow(
@@ -174,7 +222,7 @@ export function preloadReelsWindow(
       (ad.media_type !== "video" ? ad.media_url : null);
     // Preload the exact URL the slide will render (e.g. presigned R2), or the
     // browser cache never gets a hit and we pay for the image twice.
-    preloadImage(resolveUrl(poster));
+    preloadImage(resolveUrl(poster), true);
     if (ad.brand_logo_url) {
       preloadImage(ad.brand_logo_url);
     }
@@ -194,7 +242,7 @@ export function preloadReelsWindow(
         ? ad.carousel_cards[0]?.media_url
         : ad.media_url;
     if (firstSlideUrl && /\.(mp4|webm|mov|m4v)(\?|$)/i.test(firstSlideUrl)) {
-      preloadVideo(resolveUrl(firstSlideUrl) || firstSlideUrl, REELS_VIDEO_PREFETCH_BYTES);
+      preloadVideo(resolveUrl(firstSlideUrl) || firstSlideUrl, REELS_VIDEO_PREFETCH_BYTES, true);
       warmedVideos++;
     }
   }
