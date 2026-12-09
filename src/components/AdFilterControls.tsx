@@ -47,14 +47,23 @@ export function CountrySelect({
   value,
   onChange,
   ads,
+  counts: countsProp,
+  total,
   triggerClassName = "",
 }: {
   value: string;
   onChange: (code: string) => void;
-  ads: Ad[];
+  /** Ads to count per country, or pass precomputed `counts` + `total`. */
+  ads?: Ad[];
+  counts?: Map<string, number>;
+  total?: number;
   triggerClassName?: string;
 }) {
-  const counts = useMemo(() => countAdsByCountry(ads), [ads]);
+  const counts = useMemo(
+    () => countsProp || countAdsByCountry(ads || []),
+    [countsProp, ads]
+  );
+  const totalCount = total ?? ads?.length ?? 0;
 
   const options = useMemo<FlakeSelectOption[]>(() => {
     const withAds = ALL_COUNTRY_CODES.filter((c) => (counts.get(c) || 0) > 0).sort(
@@ -79,12 +88,12 @@ export function CountrySelect({
         value: "all",
         label: "All countries",
         icon: <Globe2 className="h-4 w-4 text-[#64748B]" />,
-        meta: ads.length.toLocaleString("da-DK"),
+        meta: totalCount.toLocaleString("da-DK"),
       },
       ...withAds.map((code, i) => toOption(code, i === 0)),
       ...withoutAds.map(({ code }, i) => toOption(code, i === 0)),
     ];
-  }, [counts, ads.length]);
+  }, [counts, totalCount]);
 
   return (
     <FlakeSelect

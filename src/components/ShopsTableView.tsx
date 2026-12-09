@@ -4,9 +4,7 @@ import React, { useDeferredValue, useEffect, useId, useMemo, useRef, useState } 
 import { createPortal } from "react-dom";
 import {
   ArrowUpDown,
-  Bookmark,
   Calendar,
-  Check,
   ChevronDown,
   ChevronRight,
   Globe,
@@ -27,7 +25,6 @@ import type {
   AdsTimelinePoint,
   Board,
   Brand,
-  MarketCode,
   TrafficPoint,
 } from "@/lib/types";
 import { formatReach } from "@/lib/url-parser";
@@ -45,6 +42,23 @@ import {
   FlakeSelect,
   type FlakeSelectOption,
 } from "./ui/FlakeDropdown";
+import {
+  ActiveFilterChips,
+  CountrySelect,
+  FeedTabs,
+  FollowBrandButton,
+  type AdFeedMode,
+  type ExtraFilterChip,
+} from "./AdFilterControls";
+import {
+  DEFAULT_AD_FILTERS,
+  countBrandsByCountry,
+  countryFlag,
+  countryName,
+  getBrandCountryCodes,
+  shopTrendingScore,
+} from "@/lib/ad-filters";
+import { useFollowedBrands } from "@/lib/followed-brands";
 
 interface ShopsTableViewProps {
   brands: Brand[];
@@ -217,7 +231,18 @@ export const ShopsTableView = React.memo(function ShopsTableView({
   const [error, setError] = useState<string | null>(null);
   const [mobileScraperOpen, setMobileScraperOpen] = useState(false);
 
-  const [marketFilter, setMarketFilter] = useState<"ALL" | MarketCode>("ALL");
+  // Legacy default-market setting (DK / US) preselects the Country filter
+  const [countryFilter, setCountryFilter] = useState<string>(() => {
+    if (typeof window === "undefined") return "all";
+    try {
+      const preferred = localStorage.getItem("flake_default_market");
+      return preferred === "DK" || preferred === "US" ? preferred : "all";
+    } catch {
+      return "all";
+    }
+  });
+  const [feedMode, setFeedMode] = useState<AdFeedMode>("all");
+  const followedBrandIds = useFollowedBrands();
   const [categoryFilter, setCategoryFilter] = useState<string>("all");
   const [techFilter, setTechFilter] = useState<string>("all");
   const [minAdsFilter, setMinAdsFilter] = useState<MinAdsFilter>("all");
@@ -308,14 +333,7 @@ export const ShopsTableView = React.memo(function ShopsTableView({
     runBrandLookup(lookupInput);
   };
 
-  const dkCount = useMemo(
-    () => brands.filter((b) => b.market === "DK").length,
-    [brands]
-  );
-  const usCount = useMemo(
-    () => brands.filter((b) => b.market !== "DK").length,
-    [brands]
-  );
+  const brandCountryCounts = useMemo(() => countBrandsByCountry(brands), [brands]);
 
   const allCategories = useMemo(() => {
     const freq = new Map<string, number>();
@@ -386,14 +404,14 @@ export const ShopsTableView = React.memo(function ShopsTableView({
     (platformFilter !== "all" ? 1 : 0);
 
   const hasAnyShopFilter =
-    marketFilter !== "ALL" ||
+    countryFilter !== "all" ||
     categoryFilter !== "all" ||
     techFilter !== "all" ||
     advancedFilterCount > 0 ||
     searchQuery.trim().length > 0;
 
   const resetAllShopFilters = () => {
-    setMarketFilter("ALL");
+    setCountryFilter("all");
     setCategoryFilter("all");
     setTechFilter("all");
     setMinAdsFilter("all");
@@ -411,8 +429,10 @@ export const ShopsTableView = React.memo(function ShopsTableView({
   const filteredBrands = useMemo(() => {
     const q = deferredSearchQuery.trim().toLowerCase();
     const list = brands.filter((b) => {
-      if (marketFilter === "DK" && b.market !== "DK") return false;
-      if (marketFilter === "US" && b.market === "DK") return false;
+      if (feedMode === "following" && !followedBrandIds.has(b.id)) return false;
+      if (countryFilter !== "all" && !getBrandCountryCodes(b).has(countryFilter)) {
+        return false;
+      }
       if (categoryFilter !== "all" && (b.category || "").trim() !== categoryFilter) {
         return false;
       }
@@ -491,6 +511,16 @@ export const ShopsTableView = React.memo(function ShopsTableView({
       return true;
     });
 
+    if (feedMode === "trending") {
+      return list
+        .map((b) => ({ b, score: shopTrendingScore(b, adsByBrand.get(b.id) || []) }))
+        .filter((x) => x.score > 0)
+        .sort((x, y) => y.score - x.score)
+        // Only the hottest quarter of shops counts as trending
+        .slice(0, Math.max(10, Math.ceil(brands.length * 0.25)))
+        .map((x) => x.b);
+    }
+
     return [...list].sort((a, b) => {
       if (sortBy === "visits") {
         return (b.monthly_visits || 0) - (a.monthly_visits || 0);
@@ -522,7 +552,9 @@ export const ShopsTableView = React.memo(function ShopsTableView({
     adsByBrand,
     revenueByBrand,
     audienceByBrand,
-    marketFilter,
+    countryFilter,
+    feedMode,
+    followedBrandIds,
     categoryFilter,
     techFilter,
     minAdsFilter,
@@ -537,6 +569,29 @@ export const ShopsTableView = React.memo(function ShopsTableView({
     deferredSearchQuery,
     sortBy,
   ]);
+
+  const shopFilterChips: ExtraFilterChip[] = [];
+  if (countryFilter !== "all") {
+    shopFilterChips.push({
+      key: "country",
+      label: `${countryFlag(countryFilter)} ${countryName(countryFilter)}`,
+      onRemove: () => setCountryFilter("all"),
+    });
+  }
+  if (categoryFilter !== "all") {
+    shopFilterChips.push({
+      key: "category",
+      label: categoryFilter,
+      onRemove: () => setCategoryFilter("all"),
+    });
+  }
+  if (techFilter !== "all") {
+    shopFilterChips.push({
+      key: "tech",
+      label: techFilter,
+      onRemove: () => setTechFilter("all"),
+    });
+  }
 
   const getFlag = (brand: Brand) =>
     brand.country_code === "FR"
@@ -701,38 +756,28 @@ export const ShopsTableView = React.memo(function ShopsTableView({
           document.body
         )}
 
-      {/* UNIFIED FILTER BAR — Market left · Category · Tech · Advanced Filters · Sort right */}
+      {/* Feed tabs sit above the filters */}
+      <FeedTabs
+        value={feedMode}
+        onChange={setFeedMode}
+        counts={{
+          following:
+            followedBrandIds.size > 0
+              ? brands.filter((b) => followedBrandIds.has(b.id)).length
+              : null,
+        }}
+      />
+
+      {/* UNIFIED FILTER BAR — Country left · Category · Tech · Advanced Filters · Sort right */}
       <div className="space-y-2.5 lg:flex lg:items-center lg:justify-between lg:gap-3 lg:space-y-0">
-        {/* Clean Segmented Market Control */}
-        <div className="grid grid-cols-3 rounded-xl bg-[#EFEFF4] p-1 text-xs font-semibold lg:inline-flex lg:w-fit">
-          {[
-            { id: "ALL" as const, label: "Alle", count: brands.length },
-            { id: "DK" as const, label: "DK", count: dkCount },
-            { id: "US" as const, label: "US & Global", count: usCount },
-          ].map((m) => {
-            const active = marketFilter === m.id;
-            return (
-              <button
-                key={m.id}
-                type="button"
-                onClick={() => setMarketFilter(m.id)}
-                className={`inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 py-1.5 transition-all lg:px-3 ${
-                  active
-                    ? "bg-white text-[#0F172A] shadow-xs"
-                    : "text-[#64748B] hover:text-[#0F172A]"
-                }`}
-              >
-                <span>{m.label}</span>
-                <span
-                  className={`font-mono-num text-[10.5px] font-semibold ${
-                    active ? "text-[#475569]" : "text-[#94A3B8]"
-                  }`}
-                >
-                  {m.count}
-                </span>
-              </button>
-            );
-          })}
+        <div className="lg:w-[190px]">
+          <CountrySelect
+            value={countryFilter}
+            onChange={setCountryFilter}
+            counts={brandCountryCounts}
+            total={brands.length}
+            triggerClassName="lg:max-w-[190px]"
+          />
         </div>
 
         {/* Category · Pixels & Apps · Advanced Filters · Sort (clean 2x2 grid on mobile, inline row on desktop) */}
@@ -1118,6 +1163,24 @@ export const ShopsTableView = React.memo(function ShopsTableView({
         </div>
       </div>
 
+      <ActiveFilterChips
+        filters={DEFAULT_AD_FILTERS}
+        onChange={() => {}}
+        extraChips={shopFilterChips}
+        onClearAll={resetAllShopFilters}
+      />
+
+      {feedMode === "following" && followedBrandIds.size === 0 && (
+        <div className="rounded-2xl border border-dashed border-[#E2E6EF] bg-white px-4 py-8 text-center">
+          <p className="font-display text-sm font-semibold text-[#0F172A]">
+            Følg shops for at se dem her
+          </p>
+          <p className="mt-1 text-xs text-[#64748B]">
+            Tryk Follow på en shop under All eller Trending.
+          </p>
+        </div>
+      )}
+
       {/* =====================================================================
           MOBILE / IPHONE NATIVE APP CARDS (< xl) — only mounted below xl
          ===================================================================== */}
@@ -1195,6 +1258,7 @@ export const ShopsTableView = React.memo(function ShopsTableView({
                     </p>
                   </div>
                 </button>
+                <FollowBrandButton brandId={brand.id} size="sm" />
               </div>
 
               {/* Row 2: Clean 2-Column KPI Pills */}
@@ -1439,6 +1503,7 @@ export const ShopsTableView = React.memo(function ShopsTableView({
                       <span className="truncate font-display text-[14.5px] font-bold text-[#0F172A] transition-colors group-hover:text-[#0027eb]">
                         {brand.name}
                       </span>
+                      <FollowBrandButton brandId={brand.id} size="sm" />
                     </div>
 
                     {/* Line 2: Globe + Domain + Shopify Icon */}

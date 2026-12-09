@@ -1,4 +1,4 @@
-import type { Ad } from "./types";
+import type { Ad, Brand } from "./types";
 import { COUNTRY_META } from "./audience-insights";
 import { adMatchesAgeBucket, summarizeAdAudience } from "./audience-insights";
 import { detectSeasonalSale } from "./seasonal-sales";
@@ -273,4 +273,46 @@ export function selectTrendingAds(ads: Ad[]): Ad[] {
     .filter((x) => x.score > 0)
     .sort((a, b) => b.score - a.score)
     .map((x) => x.ad);
+}
+
+// ---------------------------------------------------------------------------
+// Shops: country + trending
+// ---------------------------------------------------------------------------
+
+/** Countries a shop is based in or sells to (origin, market, traffic, ad targeting). */
+export function getBrandCountryCodes(brand: Brand): Set<string> {
+  const codes = new Set<string>();
+  const add = (c?: string) => {
+    const clean = (c || "").trim().toUpperCase();
+    if (/^[A-Z]{2}$/.test(clean)) codes.add(clean);
+  };
+  add(brand.country_code);
+  add(brand.origin_country);
+  if (brand.market === "DK" || brand.market === "US") add(brand.market);
+  for (const c of brand.visitor_countries || []) add(c.code);
+  for (const c of brand.targeted_countries || []) add(c.code);
+  return codes;
+}
+
+export function countBrandsByCountry(brands: Brand[]): Map<string, number> {
+  const counts = new Map<string, number>();
+  for (const b of brands) {
+    for (const code of getBrandCountryCodes(b)) counts.set(code, (counts.get(code) || 0) + 1);
+  }
+  return counts;
+}
+
+/**
+ * Trending shops: launching many new ads in the last 30 days, boosted by
+ * traffic growth. 0 means not trending.
+ */
+export function shopTrendingScore(brand: Brand, brandAds: Ad[]): number {
+  let fresh = 0;
+  for (const ad of brandAds) {
+    if (ad.is_active === false) continue;
+    if (getActiveDays(ad.started_running_at) <= TRENDING_MAX_DAYS) fresh++;
+  }
+  const growth = brand.traffic_growth_pct ?? 0;
+  if (fresh === 0 && growth <= 0) return 0;
+  return (fresh + 1) * (1 + Math.max(-0.5, growth / 100));
 }
