@@ -1,4 +1,4 @@
-import { connection } from "next/server";
+import { connection, NextResponse } from "next/server";
 import {
   createPresignedR2GetUrl,
   extractAllowedR2Key,
@@ -49,4 +49,39 @@ export async function GET(request: Request) {
 
 export async function HEAD(request: Request) {
   return resolveR2RedirectResponse(request);
+}
+
+export async function POST(request: Request) {
+  await connection();
+  if (!isR2PresignConfigured()) {
+    return NextResponse.json({ ok: true, urls: {}, expiresIn: 0 });
+  }
+
+  let body: { keys?: unknown };
+  try {
+    body = (await request.json()) as { keys?: unknown };
+  } catch {
+    return NextResponse.json({ ok: false, error: "Invalid JSON" }, { status: 400 });
+  }
+
+  const rawKeys = Array.isArray(body?.keys) ? body.keys.slice(0, 80) : [];
+  const urls: Record<string, string> = {};
+  for (const raw of rawKeys) {
+    if (typeof raw !== "string") continue;
+    const key = extractAllowedR2Key(raw);
+    if (!key || urls[key]) continue;
+    const presigned = createPresignedR2GetUrl(key, 7200);
+    if (presigned) {
+      urls[key] = presigned;
+    }
+  }
+
+  return NextResponse.json(
+    { ok: true, urls, expiresIn: 7200 },
+    {
+      headers: {
+        "Cache-Control": "private, no-store",
+      },
+    }
+  );
 }

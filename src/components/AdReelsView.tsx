@@ -26,6 +26,7 @@ import {
   buildReelsFeed,
   isAdAllowedInReelsTab,
   loadTasteProfile,
+  markAdSeen,
   recordReelsInteraction,
   rerankUpcomingReels,
   type ReelsInteractionType,
@@ -65,19 +66,40 @@ function formatCompactCount(num: number): string {
   return String(Math.round(num));
 }
 
-function toR2MediaProxyUrl(url?: string | null, nonce = 0): string | null {
+const r2SignedUrlCache = new Map<
+  string,
+  { url: string; expiresAt: number }
+>();
+
+function extractR2KeyFromUrl(url?: string | null): string | null {
   const clean = (url || "").trim();
   if (!clean) return null;
   const match = clean.match(
     /^https?:\/\/[^/]+\.r2\.dev\/((?:ads|brands|uploads)\/[^?#]+)/i
   );
   if (!match?.[1]) return null;
-  let key = match[1];
   try {
-    key = decodeURIComponent(key);
+    return decodeURIComponent(match[1]);
   } catch {
-    // keep raw key
+    return match[1];
   }
+}
+
+function getCachedDirectR2Url(url?: string | null): string | null {
+  const key = extractR2KeyFromUrl(url);
+  if (!key) return null;
+  const entry = r2SignedUrlCache.get(key);
+  if (!entry) return null;
+  if (entry.expiresAt - Date.now() < 300_000) {
+    r2SignedUrlCache.delete(key);
+    return null;
+  }
+  return entry.url;
+}
+
+function toR2MediaProxyUrl(url?: string | null, nonce = 0): string | null {
+  const key = extractR2KeyFromUrl(url);
+  if (!key) return null;
   return `/api/r2-media?key=${encodeURIComponent(key)}${nonce > 0 ? `&r=${nonce}` : ""}`;
 }
 
@@ -111,12 +133,16 @@ function getPosterCandidates(ad: Ad, slideIdx: number): string[] {
   pushUnique(ad.media_url);
   pushUnique(ad.fallback_image_url);
 
-  // Route .r2.dev posters through /api/r2-media first (zero r2.dev 429 limits),
-  // then direct URL and /api/media-proxy fallback.
+  // Prefer direct presigned R2 URL from batch cache (0 redirects, 0 rate limits),
+  // then /api/r2-media, then direct URL & /api/media-proxy fallback.
   const candidates: string[] = [];
   for (const url of raw) {
+    const directPresigned = getCachedDirectR2Url(url);
+    if (directPresigned) {
+      candidates.push(directPresigned);
+    }
     const r2Poster = toR2MediaProxyUrl(url);
-    if (r2Poster) {
+    if (r2Poster && !directPresigned) {
       candidates.push(r2Poster);
     }
     candidates.push(url);
@@ -135,9 +161,11 @@ interface ReelSlideProps {
   isActive: boolean;
   shouldMountVideo: boolean;
   preloadMode: "auto" | "metadata" | "none";
+  signedVersion: number;
   isMuted: boolean;
   isPaused: boolean;
   isPausedByOverlay: boolean;
+  onAutoplayMutedFallback: (fallback: boolean) => void;
   onTogglePlayPause: () => void;
   onDoubleTapLike: (ad: Ad) => void;
   onFastForwardChange: (active: boolean) => void;
@@ -159,9 +187,11 @@ const ReelSlide = React.memo(function ReelSlide({
   isActive,
   shouldMountVideo,
   preloadMode,
+  signedVersion,
   isMuted,
   isPaused,
   isPausedByOverlay,
+  onAutoplayMutedFallback,
   onTogglePlayPause,
   onDoubleTapLike,
   onFastForwardChange,
@@ -244,7 +274,8 @@ const ReelSlide = React.memo(function ReelSlide({
   const isVideo = isVideoSlide && !videoFailed;
   const posterCandidates = useMemo(
     () => getPosterCandidates(ad, safeSlideIdx),
-    [ad, safeSlideIdx]
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [ad, safeSlideIdx, signedVersion]
   );
   const posterUrl =
     posterCandidateIdx < posterCandidates.length
@@ -252,16 +283,19 @@ const ReelSlide = React.memo(function ReelSlide({
       : "";
   const videoSources = useMemo(() => {
     if (!activeMediaUrl || !isVideoSlide) return [];
-    const r2Primary = toR2MediaProxyUrl(activeMediaUrl, reloadNonce);
-    const directRetry = `${activeMediaUrl}${activeMediaUrl.includes("?") ? "&" : "?"}r=${reloadNonce + 1}`;
-    const r2Backup = toR2MediaProxyUrl(activeMediaUrl, reloadNonce + 2);
+    const directPresigned = getCachedDirectR2Url(activeMediaUrl);
+    const r2Redirect = toR2MediaProxyUrl(activeMediaUrl, reloadNonce);
+    const directFallback = `${activeMediaUrl}${activeMediaUrl.includes("?") ? "&" : "?"}r=${reloadNonce + 1}`;
     const list: string[] = [];
-    if (r2Primary) list.push(r2Primary);
-    list.push(r2Primary ? directRetry : reloadNonce > 0 ? directRetry : activeMediaUrl);
-    if (r2Backup) list.push(r2Backup);
-    else list.push(`${activeMediaUrl}${activeMediaUrl.includes("?") ? "&" : "?"}r=${reloadNonce + 2}`);
+    if (directPresigned) list.push(directPresigned);
+    if (r2Redirect) list.push(r2Redirect);
+    list.push(reloadNonce > 0 ? directFallback : activeMediaUrl);
+    if (!directPresigned && !r2Redirect) {
+      list.push(directFallback);
+    }
     return list;
-  }, [activeMediaUrl, isVideoSlide, reloadNonce]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeMediaUrl, isVideoSlide, reloadNonce, signedVersion]);
   const effectiveVideoUrl =
     videoSources[Math.min(videoRetry, Math.max(0, videoSources.length - 1))] ||
     activeMediaUrl;
@@ -338,33 +372,44 @@ const ReelSlide = React.memo(function ReelSlide({
 
     const attemptPlay = () => {
       const playPromise = vid.play();
-      if (playPromise && typeof playPromise.catch === "function") {
-        playPromise.catch((err: unknown) => {
-          const name = (err as { name?: string })?.name;
-          if (name === "NotAllowedError" && !vid.muted) {
-            // Mute ONLY this playback attempt temporarily without changing global isMuted!
-            vid.muted = true;
-            vid.play().catch(() => {});
-            cleanupTouchRetry();
-            retryOnTouch = () => {
-              if (!isMuted) {
-                vid.muted = false;
-                vid.play().then(() => {
-                  vid.dataset.audioUnlocked = "1";
-                }).catch(() => {});
-              }
+      if (playPromise && typeof playPromise.then === "function") {
+        playPromise
+          .then(() => {
+            if (!vid.muted) {
+              vid.dataset.audioUnlocked = "1";
+              onAutoplayMutedFallback(false);
+            }
+          })
+          .catch((err: unknown) => {
+            const name = (err as { name?: string })?.name;
+            if (name === "NotAllowedError" && !vid.muted) {
+              // Mute ONLY this playback attempt temporarily without changing global isMuted!
+              vid.muted = true;
+              onAutoplayMutedFallback(true);
+              vid.play().catch(() => {});
               cleanupTouchRetry();
-            };
-            window.addEventListener("touchstart", retryOnTouch, {
-              passive: true,
-              once: true,
-            });
-            window.addEventListener("pointerdown", retryOnTouch, {
-              passive: true,
-              once: true,
-            });
-          }
-        });
+              retryOnTouch = () => {
+                if (!isMuted) {
+                  vid.muted = false;
+                  vid.play()
+                    .then(() => {
+                      vid.dataset.audioUnlocked = "1";
+                      onAutoplayMutedFallback(false);
+                    })
+                    .catch(() => {});
+                }
+                cleanupTouchRetry();
+              };
+              window.addEventListener("touchstart", retryOnTouch, {
+                passive: true,
+                once: true,
+              });
+              window.addEventListener("pointerdown", retryOnTouch, {
+                passive: true,
+                once: true,
+              });
+            }
+          });
       }
     };
 
@@ -390,6 +435,7 @@ const ReelSlide = React.memo(function ReelSlide({
     isMuted,
     isVideo,
     shouldMountVideo,
+    onAutoplayMutedFallback,
   ]);
 
   // Delay playback head reset until swipe transition settles (prevents visual jump mid-swipe)
@@ -610,7 +656,7 @@ const ReelSlide = React.memo(function ReelSlide({
       data-reel-index={index}
       data-reel-active={isActive ? "true" : undefined}
       aria-label={ad.headline || ad.brand_name}
-      className="reel-slide relative h-[100dvh] w-full shrink-0 snap-start snap-always overflow-hidden bg-black"
+      className="reel-slide relative h-full w-full shrink-0 snap-start snap-always overflow-hidden bg-black"
     >
       {/* Interactive Media Canvas */}
       <div
@@ -1078,21 +1124,21 @@ const ReelSlide = React.memo(function ReelSlide({
             </button>
           </div>
 
-          <div className="mt-1.5 flex items-center gap-1.5 overflow-hidden">
-            <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-white/15 bg-black/55 px-2 py-0.5 text-[11px] font-medium text-white/95">
+          <div className="mt-1.5 flex max-w-full flex-wrap items-center gap-1.5">
+            <span className="inline-flex max-w-full shrink-0 items-center gap-1 overflow-hidden rounded-full border border-white/15 bg-black/55 px-2.5 py-0.5 text-[11px] font-medium text-white/95">
               <Eye className="h-3 w-3 shrink-0 text-white" />
-              <span>
+              <span className="truncate">
                 {formattedImpressions} · {activeDays}d
               </span>
             </span>
 
-            <span className="inline-flex max-w-[155px] items-center truncate rounded-full border border-white/15 bg-black/55 px-2 py-0.5 text-[11px] font-medium text-white/95">
-              {categoryTag}
+            <span className="inline-flex max-w-[170px] items-center overflow-hidden rounded-full border border-white/15 bg-black/55 px-2.5 py-0.5 text-[11px] font-medium text-white/95">
+              <span className="truncate">{categoryTag}</span>
             </span>
 
             {seasonalSale && (
-              <span className="inline-flex shrink-0 items-center rounded-full border border-[#FDE68A]/45 bg-[#FEF3C7]/20 px-2 py-0.5 text-[11px] font-semibold text-[#FDE68A]">
-                {seasonalSale}
+              <span className="inline-flex max-w-full shrink-0 items-center overflow-hidden rounded-full border border-[#FDE68A]/45 bg-[#FEF3C7]/20 px-2.5 py-0.5 text-[11px] font-semibold text-[#FDE68A]">
+                <span className="truncate">{seasonalSale}</span>
               </span>
             )}
           </div>
@@ -1176,7 +1222,9 @@ export function AdReelsView({
   const [renderedCount, setRenderedCount] = useState(INITIAL_WINDOW);
   const [activeReadyIdx, setActiveReadyIdx] = useState<number>(-1);
   const [isConstrained] = useState<boolean>(() => isConstrainedNetwork());
-  const [isMuted, setIsMuted] = useState(true);
+  const [isMuted, setIsMuted] = useState(false);
+  const [autoplayMutedFallback, setAutoplayMutedFallback] = useState(false);
+  const [signedVersion, setSignedVersion] = useState(0);
   const [isPaused, setIsPaused] = useState(false);
   const [isFastForwardOverlay, setIsFastForwardOverlay] = useState(false);
   const [folderSheetAdId, setFolderSheetAdId] = useState<string | null>(null);
@@ -1401,7 +1449,7 @@ export function AdReelsView({
           });
           setFeedOrderIds(reranked.map((a) => a.id));
         });
-      }, 450);
+      }, 1400);
     },
     [activeTab, brands, rankIndex]
   );
@@ -1452,20 +1500,27 @@ export function AdReelsView({
             signal,
             sessionSeenIdsRef.current
           );
+        } else {
+          tasteProfileRef.current = markAdSeen(
+            tasteProfileRef.current,
+            leavingAd.id,
+            sessionSeenIdsRef.current
+          );
         }
         return;
       }
 
-      if (signal) {
-        const targetAd = leavingAd;
-        const targetBrand = brandById.get(targetAd.brand_id);
-        const resolvedSignal = signal;
-        if (dwellFlushTimerRef.current !== null) {
-          window.clearTimeout(dwellFlushTimerRef.current);
-        }
-        // Defer synchronous localStorage write until scroll momentum finishes
-        dwellFlushTimerRef.current = window.setTimeout(() => {
-          dwellFlushTimerRef.current = null;
+      const targetAd = leavingAd;
+      const targetBrand = brandById.get(targetAd.brand_id);
+      const resolvedSignal = signal;
+      if (dwellFlushTimerRef.current !== null) {
+        window.clearTimeout(dwellFlushTimerRef.current);
+      }
+      // Defer synchronous localStorage write until scroll momentum finishes,
+      // and ALWAYS remember every viewed video across sessions
+      dwellFlushTimerRef.current = window.setTimeout(() => {
+        dwellFlushTimerRef.current = null;
+        if (resolvedSignal) {
           tasteProfileRef.current = recordReelsInteraction(
             tasteProfileRef.current,
             targetAd,
@@ -1473,8 +1528,14 @@ export function AdReelsView({
             resolvedSignal,
             sessionSeenIdsRef.current
           );
-        }, 180);
-      }
+        } else {
+          tasteProfileRef.current = markAdSeen(
+            tasteProfileRef.current,
+            targetAd.id,
+            sessionSeenIdsRef.current
+          );
+        }
+      }, 180);
 
       swipesSinceRerankRef.current += 1;
       if (activeTab === "for-you" && swipesSinceRerankRef.current >= 3) {
@@ -1600,7 +1661,57 @@ export function AdReelsView({
     [flushDwellForIndex]
   );
 
-  // Rock-solid passive scroll + scrollend active-index sync (never misses fast iOS flicks)
+  // Batch-presign upcoming R2 video + poster URLs (0 redirects, direct Cloudflare R2 HTTP/2 streaming)
+  useEffect(() => {
+    const start = Math.max(0, activeIndex - 1);
+    const end = Math.min(feedAds.length, activeIndex + 36);
+    const missingKeys = new Set<string>();
+    for (let i = start; i < end; i++) {
+      const item = feedAds[i];
+      if (!item) continue;
+      for (const rawUrl of [
+        item.media_url,
+        item.thumbnail_url,
+        item.fallback_image_url,
+      ]) {
+        const key = extractR2KeyFromUrl(rawUrl);
+        if (key && !getCachedDirectR2Url(rawUrl)) {
+          missingKeys.add(key);
+        }
+      }
+    }
+    if (missingKeys.size === 0) return;
+
+    let cancelled = false;
+    fetch("/api/r2-media", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ keys: Array.from(missingKeys).slice(0, 80) }),
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: { ok?: boolean; urls?: Record<string, string>; expiresIn?: number } | null) => {
+        if (cancelled || !data?.ok || !data.urls) return;
+        const ttlMs = Math.max(600, data.expiresIn || 7200) * 1000;
+        const expiresAt = Date.now() + ttlMs;
+        let added = 0;
+        for (const [k, signedUrl] of Object.entries(data.urls)) {
+          if (typeof signedUrl === "string" && signedUrl) {
+            r2SignedUrlCache.set(k, { url: signedUrl, expiresAt });
+            added++;
+          }
+        }
+        if (added > 0) {
+          setSignedVersion((v) => v + 1);
+        }
+      })
+      .catch(() => {});
+
+    return () => {
+      cancelled = true;
+    };
+  }, [feedAds, activeIndex]);
+
+  // Rock-solid passive scroll + scrollend active-index sync (never snaps back on iOS, instant audio cutoff)
   useEffect(() => {
     const root = scrollContainerRef.current;
     if (!root) return;
@@ -1608,12 +1719,25 @@ export function AdReelsView({
     let rafId: number | null = null;
     let settleTimer: number | null = null;
 
+    const silenceDepartingSlide = (exactIdx: number) => {
+      const curIdx = prevIndexRef.current;
+      if (Math.abs(exactIdx - curIdx) <= 0.2) return;
+      const departingVideo = root.querySelector<HTMLVideoElement>(
+        `[data-reel-index="${curIdx}"] video`
+      );
+      if (departingVideo && (!departingVideo.muted || !departingVideo.paused)) {
+        departingVideo.muted = true;
+        departingVideo.pause();
+      }
+    };
+
     const syncIndexFromScroll = (forceSnapCommit = false) => {
       const slideHeight = root.clientHeight;
       if (slideHeight <= 0) return;
       const exactIdx = root.scrollTop / slideHeight;
+      silenceDepartingSlide(exactIdx);
       const nearestIdx = Math.round(exactIdx);
-      if (forceSnapCommit || Math.abs(exactIdx - nearestIdx) <= 0.12) {
+      if (forceSnapCommit || Math.abs(exactIdx - nearestIdx) <= 0.18) {
         commitSlideTransition(nearestIdx);
       }
     };
@@ -1626,32 +1750,22 @@ export function AdReelsView({
         });
       }
       if (settleTimer !== null) window.clearTimeout(settleTimer);
-      settleTimer = window.setTimeout(() => syncIndexFromScroll(true), 95);
+      settleTimer = window.setTimeout(() => syncIndexFromScroll(true), 75);
     };
 
     const handleScrollEnd = () => {
       syncIndexFromScroll(true);
     };
 
-    const handleTouchUnlock = () => {
-      if (!isMutedRef.current) {
-        primeVideosInGesture(true);
-      }
-    };
-
     root.addEventListener("scroll", handleScroll, { passive: true });
     root.addEventListener("scrollend", handleScrollEnd, { passive: true });
-    root.addEventListener("touchstart", handleTouchUnlock, { passive: true });
-    root.addEventListener("touchend", handleTouchUnlock, { passive: true });
     return () => {
       root.removeEventListener("scroll", handleScroll);
       root.removeEventListener("scrollend", handleScrollEnd);
-      root.removeEventListener("touchstart", handleTouchUnlock);
-      root.removeEventListener("touchend", handleTouchUnlock);
       if (rafId !== null) window.cancelAnimationFrame(rafId);
       if (settleTimer !== null) window.clearTimeout(settleTimer);
     };
-  }, [commitSlideTransition, activeTab, feedAds.length, primeVideosInGesture]);
+  }, [commitSlideTransition, activeTab, feedAds.length]);
 
   // Safety timeout: unlock +1 preloading even if a slow/stalled active video takes >900ms
   useEffect(() => {
@@ -1874,33 +1988,49 @@ export function AdReelsView({
               })}
             </div>
 
-            {/* Mute / Unmute Button (unlocks & persists iOS audio across swipes) */}
-            <button
-              type="button"
-              data-no-glass="true"
-              onClick={() => {
-                const nextMuted = !isMuted;
-                setIsMuted(nextMuted);
-                isMutedRef.current = nextMuted;
-                if (!nextMuted) {
-                  primeVideosInGesture(true);
-                } else {
-                  const videos =
-                    scrollContainerRef.current?.querySelectorAll<HTMLVideoElement>("video") || [];
-                  for (const vid of videos) {
-                    vid.muted = true;
+            {/* Mute / Unmute Button (sound ON by default; unlocks & persists iOS audio across swipes) */}
+            <div className="relative flex flex-col items-end">
+              <button
+                type="button"
+                data-no-glass="true"
+                onClick={() => {
+                  const nextMuted = autoplayMutedFallback ? false : !isMuted;
+                  setIsMuted(nextMuted);
+                  isMutedRef.current = nextMuted;
+                  if (!nextMuted) {
+                    setAutoplayMutedFallback(false);
+                    primeVideosInGesture(true);
+                  } else {
+                    const videos =
+                      scrollContainerRef.current?.querySelectorAll<HTMLVideoElement>("video") || [];
+                    for (const vid of videos) {
+                      vid.muted = true;
+                    }
                   }
-                }
-              }}
-              aria-label={isMuted ? "Slå lyd til" : "Slå lyd fra"}
-              className="pointer-events-auto flex h-10 w-10 items-center justify-center rounded-full border border-white/15 bg-[#222226]/75 text-white backdrop-blur-xl transition-transform active:scale-90"
-            >
-              {isMuted ? (
-                <VolumeX className="h-4.5 w-4.5 text-white" />
-              ) : (
-                <Volume2 className="h-4.5 w-4.5 text-white" />
+                }}
+                aria-label={isMuted || autoplayMutedFallback ? "Slå lyd til" : "Slå lyd fra"}
+                className="pointer-events-auto flex h-10 w-10 items-center justify-center rounded-full border border-white/15 bg-[#222226]/75 text-white backdrop-blur-xl transition-transform active:scale-90"
+              >
+                {isMuted || autoplayMutedFallback ? (
+                  <VolumeX className="h-4.5 w-4.5 text-white" />
+                ) : (
+                  <Volume2 className="h-4.5 w-4.5 text-white" />
+                )}
+              </button>
+              {autoplayMutedFallback && !isMuted && (
+                <button
+                  type="button"
+                  data-no-glass="true"
+                  onClick={() => {
+                    setAutoplayMutedFallback(false);
+                    primeVideosInGesture(true);
+                  }}
+                  className="pointer-events-auto mt-1.5 rounded-full border border-white/15 bg-black/70 px-2.5 py-1 text-[10.5px] font-semibold text-white backdrop-blur-md active:scale-95"
+                >
+                  Tryk for lyd
+                </button>
               )}
-            </button>
+            </div>
           </div>
         </div>
 
@@ -1908,7 +2038,7 @@ export function AdReelsView({
         {visibleSlides.length > 0 ? (
           <div
             ref={scrollContainerRef}
-            className="no-scrollbar reel-scroll-container h-[100dvh] w-full overflow-y-scroll"
+            className="no-scrollbar reel-scroll-container h-full w-full overflow-y-scroll"
           >
             {visibleSlides.map((ad, idx) => {
               const delta = idx - activeIndex;
@@ -1918,7 +2048,7 @@ export function AdReelsView({
                   <div
                     key={ad.id}
                     data-reel-index={idx}
-                    className="h-[100dvh] w-full shrink-0 snap-start snap-always bg-black"
+                    className="h-full w-full shrink-0 snap-start snap-always bg-black"
                   />
                 );
               }
@@ -1944,6 +2074,7 @@ export function AdReelsView({
                 isActive={idx === activeIndex}
                 shouldMountVideo={shouldMountVideo}
                 preloadMode={preloadMode}
+                signedVersion={idx !== activeIndex || !isActiveReady ? signedVersion : 0}
                 isMuted={isMuted}
                 isPaused={isPaused}
                 isPausedByOverlay={
@@ -1952,6 +2083,7 @@ export function AdReelsView({
                   Boolean(aiSheetAd) ||
                   Boolean(dmShareAd)
                 }
+                onAutoplayMutedFallback={setAutoplayMutedFallback}
                 onTogglePlayPause={handleTogglePlayPause}
                 onDoubleTapLike={handleDoubleTapLike}
                 onFastForwardChange={setIsFastForwardOverlay}

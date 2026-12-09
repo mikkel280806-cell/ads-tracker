@@ -26,7 +26,7 @@ export interface ReelsTasteProfile {
 
 const TASTE_STORAGE_KEY = "flake_reels_taste_v1";
 const HALF_LIFE_DAYS = 14;
-const MAX_SEEN_ENTRIES = 400;
+const MAX_SEEN_ENTRIES = 1500;
 const MIN_WEIGHT = -12;
 const MAX_WEIGHT = 30;
 const DIVERSITY_POOL_SIZE = 240;
@@ -94,6 +94,9 @@ function pruneSeenAt(
 }
 
 function getAdStyleKeys(ad: Ad, brand?: Brand): string[] {
+  const visualTags = Array.isArray(ad.ai_analysis?.visual_tags)
+    ? ad.ai_analysis.visual_tags.slice(0, 4)
+    : [];
   const keys = [
     ad.ai_analysis?.creative_format,
     ad.ai_analysis?.content_style,
@@ -103,6 +106,7 @@ function getAdStyleKeys(ad: Ad, brand?: Brand): string[] {
     ad.ai_angle,
     ad.ai_format,
     brand?.category,
+    ...visualTags,
   ];
   const out = new Set<string>();
   for (const raw of keys) {
@@ -226,17 +230,22 @@ export function loadTasteProfile(ads: Ad[], brands: Brand[]): ReelsTasteProfile 
     }
   }
 
-  // Cold-start bootstrap from real Flake saved folders, favorites, and tracked brands
-  if (computeTotalSignalMagnitude(profile) < 2) {
-    const brandById = new Map(brands.map((b) => [b.id, b]));
-    for (const ad of ads) {
-      const brand = brandById.get(ad.brand_id);
-      if (ad.board_ids.length > 0) {
-        profile = applySignalToProfile(profile, ad, brand, 3.5);
-      } else if (ad.is_favorite) {
-        profile = applySignalToProfile(profile, ad, brand, 2.8);
-      }
+  const brandById = new Map(brands.map((b) => [b.id, b]));
+  const isColdStart = computeTotalSignalMagnitude(profile) < 2;
+
+  // Always incorporate saved folders & favorites (full weight on cold-start, capped gentle blend otherwise)
+  const folderWeight = isColdStart ? 3.5 : 0.65;
+  const favWeight = isColdStart ? 2.8 : 0.5;
+  for (const ad of ads) {
+    const brand = brandById.get(ad.brand_id);
+    if (ad.board_ids.length > 0) {
+      profile = applySignalToProfile(profile, ad, brand, folderWeight);
+    } else if (ad.is_favorite) {
+      profile = applySignalToProfile(profile, ad, brand, favWeight);
     }
+  }
+
+  if (isColdStart) {
     for (const brand of brands) {
       if (brand.is_tracked) {
         profile = {
@@ -253,6 +262,25 @@ export function loadTasteProfile(ads: Ad[], brands: Brand[]): ReelsTasteProfile 
   }
 
   return profile;
+}
+
+export function markAdSeen(
+  profile: ReelsTasteProfile,
+  adId: string,
+  sessionSeenIds?: Set<string>
+): ReelsTasteProfile {
+  if (sessionSeenIds) {
+    sessionSeenIds.add(adId);
+  }
+  const finalProfile: ReelsTasteProfile = {
+    ...profile,
+    seenAt: pruneSeenAt({
+      ...profile.seenAt,
+      [adId]: Date.now(),
+    }),
+  };
+  saveTasteProfile(finalProfile);
+  return finalProfile;
 }
 
 export function recordReelsInteraction(
@@ -399,30 +427,33 @@ function scoreForYouAd(
         ? 10
         : 0;
 
-  // 4. Seen Fatigue
+  // 4. Strong Seen Fatigue (never repeat the same ads across sessions)
   let seenPenalty = 0;
+  let isUnseen = true;
   if (sessionSeenIds?.has(ad.id)) {
-    seenPenalty -= 45;
+    seenPenalty -= 120;
+    isUnseen = false;
   } else {
     const lastSeen = profile.seenAt[ad.id];
     if (lastSeen) {
+      isUnseen = false;
       const hoursSinceSeen = (now.getTime() - lastSeen) / (1000 * 60 * 60);
-      if (hoursSinceSeen < 24) {
-        seenPenalty -= 20;
-      } else if (hoursSinceSeen < 24 * 7) {
-        const decay = 1 - (hoursSinceSeen - 24) / (24 * 6);
-        seenPenalty -= Math.max(0, 20 * decay);
+      if (hoursSinceSeen < 48) {
+        seenPenalty -= 68;
+      } else if (hoursSinceSeen < 24 * 14) {
+        const decay = 1 - (hoursSinceSeen - 48) / (24 * 12);
+        seenPenalty -= Math.max(15, 50 * decay);
       }
     }
   }
 
-  // 5. Epsilon-Greedy Exploration (~20% of discovery slots showcase unseen quality winners)
-  const unseenBrandOrCategory =
-    Math.abs(brandWeight) < 0.25 && Math.abs(categoryWeight) < 0.25;
-  const exploreBoost =
-    unseenBrandOrCategory && winnerScore >= 62
-      ? 12 * seededHash(`${ad.id}:${sessionSeed}`)
-      : 0;
+  // 5. Fresh Session Discovery & Unseen-Brand Exploration
+  const unseenBrandBonus =
+    isUnseen && brandWeight === 0 && winnerScore >= 55 ? 10 : 0;
+  const sessionVariance = isUnseen
+    ? seededHash(`${ad.id}:${sessionSeed}`) * 14
+    : 0;
+  const exploreBoost = unseenBrandBonus + sessionVariance;
 
   return (
     qualityScore +
@@ -679,11 +710,11 @@ export function buildReelsFeed({
       .sort((a, b) => b.baseScore - a.baseScore);
 
     return greedyDiversitySelect(scored, {
-      brandWindow: 5,
-      sameBrandPenalty: 56,
-      brandDepthPenalty: 16,
-      categoryPenalty: 12,
-      creativeFormatPenalty: 8,
+      brandWindow: 7,
+      sameBrandPenalty: 95,
+      brandDepthPenalty: 36,
+      categoryPenalty: 18,
+      creativeFormatPenalty: 14,
       consecutiveImagePenalty: 14,
     });
   }
@@ -763,7 +794,7 @@ export function rerankUpcomingReels({
   now = new Date(),
 }: RerankUpcomingReelsParams): Ad[] {
   if (tab !== "for-you") return currentFeed;
-  const freezeUntil = Math.min(currentFeed.length, currentIndex + 3);
+  const freezeUntil = Math.min(currentFeed.length, currentIndex + 8);
   if (freezeUntil >= currentFeed.length) return currentFeed;
 
   const frozenPrefix = currentFeed.slice(0, freezeUntil);
@@ -800,11 +831,11 @@ export function rerankUpcomingReels({
   const rerankedSuffix = greedyDiversitySelect(
     scoredUpcoming,
     {
-      brandWindow: 5,
-      sameBrandPenalty: 56,
-      brandDepthPenalty: 16,
-      categoryPenalty: 12,
-      creativeFormatPenalty: 8,
+      brandWindow: 7,
+      sameBrandPenalty: 95,
+      brandDepthPenalty: 36,
+      categoryPenalty: 18,
+      creativeFormatPenalty: 14,
       consecutiveImagePenalty: 14,
     },
     frozenPrefix

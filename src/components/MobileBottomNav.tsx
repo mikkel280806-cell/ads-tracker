@@ -185,7 +185,7 @@ export function MobileBottomNav({
                 shadow={false}
                 sheen={false}
                 bezel={14}
-                tint={darkMode ? "rgba(255, 255, 255, 0.14)" : "rgba(15, 23, 42, 0.09)"}
+                tint={darkMode ? "rgba(255, 255, 255, 0.18)" : "rgba(15, 23, 42, 0.09)"}
                 className={`pointer-events-none absolute rounded-full ring-1 transition-[left,width] duration-400 ease-[cubic-bezier(0.32,1.25,0.64,1)] ${
                   darkMode ? "ring-white/[0.16]" : "ring-[#0F172A]/[0.08]"
                 }`}
@@ -213,9 +213,7 @@ export function MobileBottomNav({
                   onClick={() => onSelect(item.id)}
                   className={`relative z-10 flex h-[42px] flex-1 items-center justify-center rounded-full transition-[color,transform] duration-200 active:scale-90 ${
                     active
-                      ? darkMode
-                        ? "text-white"
-                        : "text-[#0027eb]"
+                      ? "text-[#0027eb]"
                       : darkMode
                         ? "text-white/65 hover:text-white"
                         : "text-[#0F172A]/65 hover:text-[#0F172A]"
