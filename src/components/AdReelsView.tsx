@@ -1275,7 +1275,7 @@ export function AdReelsView({
     const seen = new Set<string>();
     for (const id of feedOrderIds) {
       const fresh = adsById.get(id);
-      if (fresh && !seen.has(id)) {
+      if (fresh && !seen.has(id) && isAdAllowedInReelsTab(fresh, activeTab)) {
         seen.add(id);
         resolved.push(fresh);
       }

@@ -673,6 +673,44 @@ export function AdDetailSheet({
   };
 
   const savedFoldersCount = ad.board_ids.length;
+  const canToggleMediaFormat = !carouselSlides;
+
+  const handleChangeMediaFormat = (nextType: "video" | "image") => {
+    if (ad.media_type === nextType) return;
+    if (nextType === "image") {
+      const currentIsVideo = isVideoMediaUrl(ad.media_url);
+      const imageCandidate = [ad.thumbnail_url, ad.fallback_image_url]
+        .map((u) => (u || "").trim())
+        .find((u) => u && !u.startsWith("data:,") && !isVideoMediaUrl(u));
+
+      onUpdateAd(ad.id, {
+        media_type: "image",
+        display_format:
+          ad.display_format === "VIDEO" || !ad.display_format
+            ? "IMAGE"
+            : ad.display_format,
+        ...(currentIsVideo
+          ? {
+              original_mp4_url: ad.original_mp4_url || ad.media_url,
+              ...(imageCandidate ? { media_url: imageCandidate } : {}),
+            }
+          : {}),
+      });
+    } else {
+      const videoCandidate = [ad.original_mp4_url, ad.media_url]
+        .map((u) => (u || "").trim())
+        .find((u) => u && isVideoMediaUrl(u));
+
+      onUpdateAd(ad.id, {
+        media_type: "video",
+        display_format:
+          ad.display_format === "IMAGE" || !ad.display_format
+            ? "VIDEO"
+            : ad.display_format,
+        ...(videoCandidate ? { media_url: videoCandidate } : {}),
+      });
+    }
+  };
   const formatLabel = carouselSlides
     ? `Carousel (${carouselSlides.length})`
     : adVersions
@@ -2001,14 +2039,41 @@ export function AdDetailSheet({
                     <div className="grid grid-cols-[118px_1fr] items-center gap-3 py-2.5">
                       <span className="text-[#64748B]">Format</span>
                       <div>
-                        <span className="inline-flex items-center gap-1.5 rounded-lg border border-[#E6E9F0] bg-[#FAFBFD] px-2.5 py-1 text-[11.5px] font-medium text-[#0F172A]">
-                          {ad.media_type === "video" ? (
-                            <Film className="h-3 w-3 text-[#64748B]" />
-                          ) : (
+                        {canToggleMediaFormat ? (
+                          <div className="inline-flex items-center gap-1 rounded-lg border border-[#E6E9F0] bg-[#FAFBFD] p-0.5">
+                            <button
+                              type="button"
+                              data-no-glass="true"
+                              onClick={() => handleChangeMediaFormat("video")}
+                              className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[11.5px] font-semibold transition-all ${
+                                ad.media_type === "video"
+                                  ? "bg-[#0F172A] text-white shadow-xs"
+                                  : "text-[#64748B] hover:text-[#0F172A]"
+                              }`}
+                            >
+                              <Film className="h-3 w-3" />
+                              Video
+                            </button>
+                            <button
+                              type="button"
+                              data-no-glass="true"
+                              onClick={() => handleChangeMediaFormat("image")}
+                              className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[11.5px] font-semibold transition-all ${
+                                ad.media_type === "image"
+                                  ? "bg-[#0F172A] text-white shadow-xs"
+                                  : "text-[#64748B] hover:text-[#0F172A]"
+                              }`}
+                            >
+                              <ImageIcon className="h-3 w-3" />
+                              Billede
+                            </button>
+                          </div>
+                        ) : (
+                          <span className="inline-flex items-center gap-1.5 rounded-lg border border-[#E6E9F0] bg-[#FAFBFD] px-2.5 py-1 text-[11.5px] font-medium text-[#0F172A]">
                             <ImageIcon className="h-3 w-3 text-[#64748B]" />
-                          )}
-                          {formatLabel}
-                        </span>
+                            {formatLabel}
+                          </span>
+                        )}
                       </div>
                     </div>
 
@@ -2099,6 +2164,48 @@ export function AdDetailSheet({
                       )}
                       {ad.is_active ? "Running" : "Not Running"}
                     </span>
+                  </div>
+
+                  {/* Format (Video / Billede) */}
+                  <div className="grid grid-cols-[118px_1fr] items-center gap-3 py-2.5">
+                    <span className="text-[#64748B]">Format</span>
+                    <div>
+                      {canToggleMediaFormat ? (
+                        <div className="inline-flex items-center gap-1 rounded-lg border border-[#E6E9F0] bg-[#FAFBFD] p-0.5">
+                          <button
+                            type="button"
+                            data-no-glass="true"
+                            onClick={() => handleChangeMediaFormat("video")}
+                            className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[11.5px] font-semibold transition-all ${
+                              ad.media_type === "video"
+                                ? "bg-[#0F172A] text-white shadow-xs"
+                                : "text-[#64748B] hover:text-[#0F172A]"
+                            }`}
+                          >
+                            <Film className="h-3 w-3" />
+                            Video
+                          </button>
+                          <button
+                            type="button"
+                            data-no-glass="true"
+                            onClick={() => handleChangeMediaFormat("image")}
+                            className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[11.5px] font-semibold transition-all ${
+                              ad.media_type === "image"
+                                ? "bg-[#0F172A] text-white shadow-xs"
+                                : "text-[#64748B] hover:text-[#0F172A]"
+                            }`}
+                          >
+                            <ImageIcon className="h-3 w-3" />
+                            Billede
+                          </button>
+                        </div>
+                      ) : (
+                        <span className="inline-flex items-center gap-1.5 rounded-lg border border-[#E6E9F0] bg-[#FAFBFD] px-2.5 py-1 text-[11.5px] font-medium text-[#0F172A]">
+                          <ImageIcon className="h-3 w-3 text-[#64748B]" />
+                          {formatLabel}
+                        </span>
+                      )}
+                    </div>
                   </div>
 
                   {/* Time Running */}

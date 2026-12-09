@@ -256,6 +256,7 @@ export interface Ad {
   media_type: MediaType;
   display_format?: DisplayFormat;
   media_url: string;
+  original_mp4_url?: string;
   audio_url?: string;
   thumbnail_url: string;
   fallback_image_url?: string;
