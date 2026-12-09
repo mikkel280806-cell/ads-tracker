@@ -56,8 +56,28 @@ interface AdReelsViewProps {
   onToast?: (msg: string) => void;
 }
 
-const INITIAL_WINDOW = 24;
-const WINDOW_STEP = 24;
+
+// Number of snap slots rendered; grows in steps as the user scrolls down.
+const SLOT_STEP = 120;
+
+// isAdAllowedInReelsTab runs seasonal regex detection; cache it per ad object
+// so a swipe never re-scans thousands of ads.
+const reelsAllowedCache = new WeakMap<Ad, Map<string, boolean>>();
+function isAllowedCached(ad: Ad, tab: ReelsTab): boolean {
+  const dayKey = `${tab}|${new Date().toDateString()}`;
+  let entry = reelsAllowedCache.get(ad);
+  if (!entry) {
+    entry = new Map();
+    reelsAllowedCache.set(ad, entry);
+  }
+  let allowed = entry.get(dayKey);
+  if (allowed === undefined) {
+    allowed = isAdAllowedInReelsTab(ad, tab);
+    entry.set(dayKey, allowed);
+  }
+  return allowed;
+}
+
 
 function formatCompactCount(num: number): string {
   if (!Number.isFinite(num) || num <= 0) return "1.2K";
@@ -1373,7 +1393,6 @@ export function AdReelsView({
 }: AdReelsViewProps) {
   const [activeTab, setActiveTab] = useState<ReelsTab>("for-you");
   const [activeIndex, setActiveIndex] = useState(0);
-  const [renderedCount, setRenderedCount] = useState(INITIAL_WINDOW);
   const [activeReadyIdx, setActiveReadyIdx] = useState<number>(-1);
   const [isConstrained] = useState<boolean>(() => isConstrainedNetwork());
   const [isMuted, setIsMuted] = useState(false);
@@ -1434,6 +1453,7 @@ export function AdReelsView({
   // Ordered sequence of ad IDs for the active Reels tab (preserves scroll/feed stability when an ad's favorite/boards update)
   const [feedOrderIds, setFeedOrderIds] = useState<string[]>(initialIds);
   const [lockedPrefixIds, setLockedPrefixIds] = useState<string[]>([]);
+  const [slotLimit, setSlotLimit] = useState(SLOT_STEP);
 
   // Sync any newly added or updated ads cleanly into feedOrderIds
   const feedAds = useMemo(() => {
@@ -1451,13 +1471,13 @@ export function AdReelsView({
     }
     for (const id of feedOrderIds) {
       const fresh = adsById.get(id);
-      if (fresh && !seen.has(id) && isAdAllowedInReelsTab(fresh, activeTab)) {
+      if (fresh && !seen.has(id) && isAllowedCached(fresh, activeTab)) {
         seen.add(id);
         resolved.push(fresh);
       }
     }
     for (const ad of ads) {
-      if (!seen.has(ad.id) && isAdAllowedInReelsTab(ad, activeTab)) {
+      if (!seen.has(ad.id) && isAllowedCached(ad, activeTab)) {
         seen.add(ad.id);
         resolved.push(ad);
       }
@@ -1572,6 +1592,18 @@ export function AdReelsView({
     };
   }, [releaseAllVideos]);
 
+  // Feed reorders (reranks) are held back while the user is swiping and applied
+  // once the scroll has settled, so nothing changes under the finger.
+  const pendingFeedOrderRef = useRef<string[] | null>(null);
+  const applyFeedOrder = useCallback((ids: string[]) => {
+    if (isScrollingRef.current) {
+      pendingFeedOrderRef.current = ids;
+      return;
+    }
+    pendingFeedOrderRef.current = null;
+    setFeedOrderIds(ids);
+  }, []);
+
   const recordSignal = useCallback(
     (ad: Ad, type: ReelsInteractionType, forceRerank = false) => {
       const nextProfile = recordReelsInteraction(
@@ -1598,10 +1630,10 @@ export function AdReelsView({
           sessionSeed: sessionSeedRef.current,
           sessionSeenIds: sessionSeenIdsRef.current,
         });
-        setFeedOrderIds(reranked.map((a) => a.id));
+        applyFeedOrder(reranked.map((a) => a.id));
       }
     },
-    [activeTab, brandById, brands, rankIndex]
+    [activeTab, brandById, brands, rankIndex, applyFeedOrder]
   );
 
   const scheduleUpcomingRerank = useCallback(
@@ -1623,11 +1655,11 @@ export function AdReelsView({
             sessionSeed: sessionSeedRef.current,
             sessionSeenIds: sessionSeenIdsRef.current,
           });
-          setFeedOrderIds(reranked.map((a) => a.id));
+          applyFeedOrder(reranked.map((a) => a.id));
         });
       }, 1400);
     },
-    [activeTab, brands, rankIndex]
+    [activeTab, brands, rankIndex, applyFeedOrder]
   );
 
   useEffect(() => {
@@ -1748,11 +1780,12 @@ export function AdReelsView({
       });
 
       setActiveTab(tab);
+      pendingFeedOrderRef.current = null;
       setFeedOrderIds(rebuilt.map((a) => a.id));
       setLockedPrefixIds([]);
+      setSlotLimit(SLOT_STEP);
       setActiveIndex(0);
       setActiveReadyIdx(-1);
-      setRenderedCount(INITIAL_WINDOW);
       setIsPaused(false);
       prevIndexRef.current = 0;
       dwellStartRef.current = Date.now();
@@ -1832,10 +1865,8 @@ export function AdReelsView({
         feedAdsRef.current.slice(0, clamped).map((a) => a.id)
       );
       setActiveIndex(clamped);
-      setRenderedCount((prev) =>
-        clamped >= prev - 10
-          ? Math.min(feedAdsRef.current.length, prev + WINDOW_STEP)
-          : prev
+      setSlotLimit((prev) =>
+        clamped >= prev - 40 ? prev + SLOT_STEP : prev
       );
     },
     [flushDwellForIndex]
@@ -1921,6 +1952,11 @@ export function AdReelsView({
       isScrollingRef.current = false;
       commitSlideTransition(nearestIdx);
       flushPresignRef.current?.();
+      if (pendingFeedOrderRef.current) {
+        const ids = pendingFeedOrderRef.current;
+        pendingFeedOrderRef.current = null;
+        setFeedOrderIds(ids);
+      }
     };
 
     const armSettle = (delay: number) => {
@@ -2120,9 +2156,11 @@ export function AdReelsView({
     setNewFolderName("");
   };
 
+  // Render a bounded number of snap slots. They grow in big steps, far below
+  // the viewport and only after a swipe has settled.
   const visibleSlides = useMemo(
-    () => feedAds.slice(0, renderedCount),
-    [feedAds, renderedCount]
+    () => feedAds.slice(0, slotLimit),
+    [feedAds, slotLimit]
   );
 
   return (
@@ -2240,13 +2278,15 @@ export function AdReelsView({
           >
             {visibleSlides.map((ad, idx) => {
               const delta = idx - activeIndex;
-              // Every slide keeps ONE stable snap wrapper element. Only its contents
-              // mount/unmount, so iOS never loses its snap target mid-swipe (that
-              // element swap is what made the feed jump back up).
+              // Snap wrappers are keyed by POSITION, never by ad: a rerank or removal
+              // only swaps the contents, the DOM nodes never move. Moving snap
+              // targets makes iOS re-snap to a stale index (the "jumps back up" bug).
               if (delta < -2 || delta > 3) {
+                // Same element type as the mounted branch below, so React reuses
+                // the DOM node instead of replacing the snap target.
                 return (
                   <div
-                    key={ad.id}
+                    key={idx}
                     data-reel-index={idx}
                     className="reel-snap-item h-full w-full shrink-0 snap-start snap-always bg-black"
                   />
@@ -2266,11 +2306,12 @@ export function AdReelsView({
                       : "none";
               return (
               <div
-                key={ad.id}
+                key={idx}
                 data-reel-index={idx}
                 className="reel-snap-item h-full w-full shrink-0 snap-start snap-always bg-black"
               >
               <ReelSlide
+                key={ad.id}
                 ad={ad}
                 brand={brandById.get(ad.brand_id)}
                 rankMeta={rankIndex.get(ad.id)}

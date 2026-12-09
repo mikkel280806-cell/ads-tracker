@@ -539,6 +539,12 @@ button[class*="rounded-lg"][class*="bg-[#F5F7FA]"]:not([data-slot="glass-tab-bar
   contain: layout style paint;
 }
 
+/* Size+layout containment: state changes inside a slide (video ready, poster
+   swap, spinners) never relayout the snap scroller, so iOS never re-snaps. */
+.reel-snap-item {
+  contain: strict;
+}
+
 @keyframes reel-heart-pop {
   0% {
     opacity: 0;

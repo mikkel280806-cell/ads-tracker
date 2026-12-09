@@ -24,7 +24,6 @@ import {
   ListFilter,
   Loader2,
   PackagePlus,
-  Play,
   Plus,
   Radar,
   Search,
@@ -1819,19 +1818,6 @@ export function AdVaultApp({ initialStatus }: AdVaultAppProps) {
           className="h-[22px] w-auto select-none"
         />
       </button>
-      <div className="flex items-center gap-2">
-        {view === "explore" && !selectedShop && (
-          <button
-            type="button"
-            data-no-glass="true"
-            onClick={() => setReelsOpen(true)}
-            aria-label="Åbn Shorts-tilstand"
-            className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-[#E6E9F0] bg-[#F8FAFC] text-[#0F172A] transition-colors hover:bg-[#F1F5F9] active:scale-95"
-          >
-            <Play className="h-3.5 w-3.5 fill-current text-[#0F172A]" />
-          </button>
-        )}
-      </div>
     </header>
     <div className="flake-app-shell flex w-full overflow-hidden bg-[#F7F8FB] lg:bg-[#050811]">
       {/* =====================================================================
