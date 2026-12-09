@@ -103,6 +103,95 @@ function toR2MediaProxyUrl(url?: string | null, nonce = 0): string | null {
   return `/api/r2-media?key=${encodeURIComponent(key)}${nonce > 0 ? `&r=${nonce}` : ""}`;
 }
 
+// ---------------------------------------------------------------------------
+// Batched R2 presign store (module-level, shared by every slide).
+// Slides wait for their keys to resolve before choosing a source, so a video
+// never starts on the slow redirect URL and then restarts on the presigned one.
+// ---------------------------------------------------------------------------
+const r2PresignInflight = new Set<string>();
+const r2PresignListeners = new Set<() => void>();
+let r2PresignDisabled = false;
+
+function notifyR2PresignListeners() {
+  for (const fn of r2PresignListeners) fn();
+}
+
+function isR2Pending(url?: string | null): boolean {
+  const key = extractR2KeyFromUrl(url);
+  if (!key || r2PresignDisabled) return false;
+  return r2PresignInflight.has(key) && !getCachedDirectR2Url(url);
+}
+
+function requestR2Presign(urls: Array<string | null | undefined>): void {
+  if (typeof window === "undefined" || r2PresignDisabled) return;
+  const keys: string[] = [];
+  for (const url of urls) {
+    const key = extractR2KeyFromUrl(url);
+    if (!key || r2PresignInflight.has(key) || getCachedDirectR2Url(url)) continue;
+    if (!keys.includes(key)) keys.push(key);
+  }
+  if (keys.length === 0) return;
+
+  for (let i = 0; i < keys.length; i += 80) {
+    const chunk = keys.slice(i, i + 80);
+    chunk.forEach((k) => r2PresignInflight.add(k));
+    fetch("/api/r2-media", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ keys: chunk }),
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then(
+        (
+          data: { ok?: boolean; urls?: Record<string, string>; expiresIn?: number } | null
+        ) => {
+          if (data?.ok && data.expiresIn === 0) {
+            // Server has no R2 credentials: stop waiting for presigns entirely.
+            r2PresignDisabled = true;
+          }
+          if (data?.ok && data.urls) {
+            const ttlMs = Math.max(600, data.expiresIn || 7200) * 1000;
+            const expiresAt = Date.now() + ttlMs;
+            for (const [k, signedUrl] of Object.entries(data.urls)) {
+              if (typeof signedUrl === "string" && signedUrl) {
+                r2SignedUrlCache.set(k, { url: signedUrl, expiresAt });
+              }
+            }
+          }
+        }
+      )
+      .catch(() => {})
+      .finally(() => {
+        chunk.forEach((k) => r2PresignInflight.delete(k));
+        notifyR2PresignListeners();
+      });
+  }
+}
+
+/** Best URL for a raw media URL right now (presigned R2 if cached). */
+function resolveFastMediaUrl(url?: string | null): string | null {
+  const clean = (url || "").trim();
+  if (!clean) return null;
+  return getCachedDirectR2Url(clean) || clean;
+}
+
+function buildVideoSources(mediaUrl: string, nonce: number): string[] {
+  const list: string[] = [];
+  const push = (u?: string | null) => {
+    if (u && !list.includes(u)) list.push(u);
+  };
+  const presigned = getCachedDirectR2Url(mediaUrl);
+  const isR2 = Boolean(extractR2KeyFromUrl(mediaUrl));
+  const bust = (u: string) =>
+    nonce > 0 ? `${u}${u.includes("?") ? "&" : "?"}r=${nonce}` : u;
+  push(presigned);
+  // Redirect route only helps when the server can presign; otherwise it just
+  // bounces to the same public URL with an extra round-trip.
+  if (isR2 && !r2PresignDisabled) push(toR2MediaProxyUrl(mediaUrl, nonce));
+  push(bust(mediaUrl));
+  return list;
+}
+
 function formatScrubTime(sec: number): string {
   if (!Number.isFinite(sec) || sec < 0) return "0:00";
   const whole = Math.floor(sec);
@@ -241,6 +330,8 @@ const ReelSlide = React.memo(function ReelSlide({
   const heartBurstTimerRef = useRef<number | null>(null);
   const hold2xTimerRef = useRef<number | null>(null);
   const retryTimerRef = useRef<number | null>(null);
+  const autoRecoveredRef = useRef(false);
+  const lastNetProgressAtRef = useRef(0);
   const lastProgressEmitRef = useRef(0);
   const pointerStartRef = useRef<{ x: number; y: number } | null>(null);
   const suppressNextClickUntilRef = useRef<number>(0);
@@ -272,33 +363,49 @@ const ReelSlide = React.memo(function ReelSlide({
   const activeMediaUrl = activeSlide ? activeSlide.media_url : ad.media_url;
   const isVideoSlide = isVideoMediaUrl(activeMediaUrl);
   const isVideo = isVideoSlide && !videoFailed;
+  // Media gate: wait (max ~1.6s) for this slide's R2 presigns before choosing
+  // sources, then LOCK them. Later presign batches never swap the src of a
+  // loading/playing video (that restart was the main cause of stuck videos).
+  const gateId = `${ad.id}|${safeSlideIdx}|${reloadNonce}`;
+  // signedVersion only exists to re-render this memoized slide when presigns land.
+  void signedVersion;
+  const presignPending =
+    isR2Pending(activeMediaUrl) ||
+    isR2Pending(activeSlide?.thumbnail_url) ||
+    isR2Pending(ad.thumbnail_url) ||
+    isR2Pending(ad.fallback_image_url);
+  const [openGateId, setOpenGateId] = useState<string | null>(null);
+  const [timedOutGateId, setTimedOutGateId] = useState<string | null>(null);
+  const gateOpen =
+    openGateId === gateId || !presignPending || timedOutGateId === gateId;
+  if (gateOpen && openGateId !== gateId) {
+    setOpenGateId(gateId);
+  }
+  useEffect(() => {
+    if (!presignPending || openGateId === gateId) return;
+    const timer = window.setTimeout(() => setTimedOutGateId(gateId), 1600);
+    return () => window.clearTimeout(timer);
+  }, [presignPending, openGateId, gateId]);
+
   const posterCandidates = useMemo(
-    () => getPosterCandidates(ad, safeSlideIdx),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [ad, safeSlideIdx, signedVersion]
+    () => (gateOpen ? getPosterCandidates(ad, safeSlideIdx) : []),
+    [ad, safeSlideIdx, gateOpen]
   );
   const posterUrl =
     posterCandidateIdx < posterCandidates.length
       ? posterCandidates[posterCandidateIdx]
       : "";
-  const videoSources = useMemo(() => {
-    if (!activeMediaUrl || !isVideoSlide) return [];
-    const directPresigned = getCachedDirectR2Url(activeMediaUrl);
-    const r2Redirect = toR2MediaProxyUrl(activeMediaUrl, reloadNonce);
-    const directFallback = `${activeMediaUrl}${activeMediaUrl.includes("?") ? "&" : "?"}r=${reloadNonce + 1}`;
-    const list: string[] = [];
-    if (directPresigned) list.push(directPresigned);
-    if (r2Redirect) list.push(r2Redirect);
-    list.push(reloadNonce > 0 ? directFallback : activeMediaUrl);
-    if (!directPresigned && !r2Redirect) {
-      list.push(directFallback);
-    }
-    return list;
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeMediaUrl, isVideoSlide, reloadNonce, signedVersion]);
+  const posterExhausted =
+    gateOpen && posterCandidateIdx >= posterCandidates.length;
+  const videoSources = useMemo(
+    () =>
+      gateOpen && activeMediaUrl && isVideoSlide
+        ? buildVideoSources(activeMediaUrl, reloadNonce)
+        : [],
+    [gateOpen, activeMediaUrl, isVideoSlide, reloadNonce]
+  );
   const effectiveVideoUrl =
-    videoSources[Math.min(videoRetry, Math.max(0, videoSources.length - 1))] ||
-    activeMediaUrl;
+    videoSources[Math.min(videoRetry, Math.max(0, videoSources.length - 1))] || "";
 
   const notifyMediaReady = useCallback(() => {
     if (reportedReadyRef.current) return;
@@ -472,7 +579,8 @@ const ReelSlide = React.memo(function ReelSlide({
     };
   }, []);
 
-  // Automatic stall recovery: if an active video hasn't decoded a frame within 6.5s, advance to next source
+  // Stall recovery: only act when the network has made NO progress for 9s.
+  // A slow-but-downloading video keeps its source (switching restarts from 0).
   useEffect(() => {
     if (
       !isActive ||
@@ -481,18 +589,30 @@ const ReelSlide = React.memo(function ReelSlide({
       isPaused ||
       isPausedByOverlay ||
       videoReady ||
-      videoFailed
+      videoFailed ||
+      !effectiveVideoUrl
     ) {
       return;
     }
-    const maxRetry = Math.max(0, videoSources.length - 1);
-    if (videoRetry >= maxRetry) return;
-    const timer = window.setTimeout(() => {
-      setVideoReady(false);
-      setIsBuffering(true);
-      setVideoRetry((r) => (r < maxRetry ? r + 1 : r));
-    }, 6500);
-    return () => window.clearTimeout(timer);
+    lastNetProgressAtRef.current = performance.now();
+    const interval = window.setInterval(() => {
+      const vid = videoRef.current;
+      if (!vid || vid.readyState >= 2) return;
+      if (performance.now() - lastNetProgressAtRef.current < 9000) return;
+      lastNetProgressAtRef.current = performance.now();
+      const maxRetry = Math.max(0, videoSources.length - 1);
+      if (videoRetry < maxRetry) {
+        setVideoRetry((r) => (r < maxRetry ? r + 1 : r));
+      } else {
+        try {
+          vid.load();
+          vid.play().catch(() => {});
+        } catch {
+          // ignore reload errors
+        }
+      }
+    }, 1500);
+    return () => window.clearInterval(interval);
   }, [
     isActive,
     isVideoSlide,
@@ -503,6 +623,7 @@ const ReelSlide = React.memo(function ReelSlide({
     videoFailed,
     videoRetry,
     videoSources.length,
+    effectiveVideoUrl,
   ]);
 
   // Global safety release for 2x hold so releasing outside the container never gets stuck
@@ -621,6 +742,32 @@ const ReelSlide = React.memo(function ReelSlide({
     }
   }, []);
 
+  // Full reload: drop (possibly expired) presigns, fetch fresh ones, restart sources.
+  const hardRetry = useCallback(() => {
+    if (retryTimerRef.current !== null) {
+      window.clearTimeout(retryTimerRef.current);
+      retryTimerRef.current = null;
+    }
+    const urls = [
+      activeMediaUrl,
+      activeSlide?.thumbnail_url,
+      ad.thumbnail_url,
+      ad.fallback_image_url,
+    ];
+    for (const u of urls) {
+      const k = extractR2KeyFromUrl(u);
+      if (k) r2SignedUrlCache.delete(k);
+    }
+    requestR2Presign(urls);
+    setReloadNonce((n) => n + 1);
+    setPosterCandidateIdx(0);
+    setPosterLoaded(false);
+    setVideoFailed(false);
+    setVideoRetry(0);
+    setVideoReady(false);
+    setIsBuffering(true);
+  }, [activeMediaUrl, activeSlide?.thumbnail_url, ad.thumbnail_url, ad.fallback_image_url]);
+
   const stepCarousel = (delta: number) => {
     if (!carousel) return;
     setVideoFailed(false);
@@ -653,10 +800,9 @@ const ReelSlide = React.memo(function ReelSlide({
 
   return (
     <article
-      data-reel-index={index}
       data-reel-active={isActive ? "true" : undefined}
       aria-label={ad.headline || ad.brand_name}
-      className="reel-slide relative h-full w-full shrink-0 snap-start snap-always overflow-hidden bg-black"
+      className="reel-slide relative h-full w-full overflow-hidden bg-black"
     >
       {/* Interactive Media Canvas */}
       <div
@@ -766,7 +912,7 @@ const ReelSlide = React.memo(function ReelSlide({
         )}
 
         {/* Foreground Video (pre-buffered ahead of swipe, auto-retries via presign + backoff) */}
-        {isVideo && shouldMountVideo ? (
+        {isVideo && shouldMountVideo && effectiveVideoUrl ? (
           <video
             ref={videoRef}
             key={effectiveVideoUrl}
@@ -797,37 +943,42 @@ const ReelSlide = React.memo(function ReelSlide({
               setIsBuffering(false);
               notifyMediaReady();
             }}
+            onProgress={() => {
+              lastNetProgressAtRef.current = performance.now();
+            }}
             onWaiting={() => {
-              if (isActive) setIsBuffering(true);
+              if (isActive && !isBuffering) setIsBuffering(true);
             }}
             onStalled={() => {
-              if (isActive) setIsBuffering(true);
-            }}
-            onTimeUpdate={(e) => {
-              if (!isActive) return;
-              const v = e.currentTarget;
-              if (v.duration > 0) {
-                const ratio = Math.min(1, Math.max(0, v.currentTime / v.duration));
-                if (progressBarRef.current) {
-                  progressBarRef.current.style.transform = `scaleX(${ratio})`;
-                }
-                onProgress(ratio);
-              }
+              if (isActive && !isBuffering) setIsBuffering(true);
             }}
             onError={() => {
               if (retryTimerRef.current !== null) {
                 window.clearTimeout(retryTimerRef.current);
                 retryTimerRef.current = null;
               }
+              const failedUrl = effectiveVideoUrl;
+              // A presigned URL that errors is most likely expired: forget it.
+              if (failedUrl.includes("X-Amz-Signature")) {
+                const k = extractR2KeyFromUrl(activeMediaUrl);
+                if (k) r2SignedUrlCache.delete(k);
+              }
               const maxRetry = Math.max(0, videoSources.length - 1);
               if (videoRetry < maxRetry) {
-                const delayMs = videoRetry === 0 ? 350 : 1100;
                 setIsBuffering(true);
                 retryTimerRef.current = window.setTimeout(() => {
                   retryTimerRef.current = null;
                   setVideoReady(false);
                   setVideoRetry((r) => (r < maxRetry ? r + 1 : r));
-                }, delayMs);
+                }, 250);
+              } else if (!autoRecoveredRef.current) {
+                // One silent full reload with fresh presigns before giving up.
+                autoRecoveredRef.current = true;
+                setIsBuffering(true);
+                retryTimerRef.current = window.setTimeout(() => {
+                  retryTimerRef.current = null;
+                  hardRetry();
+                }, 700);
               } else {
                 setVideoFailed(true);
                 setIsBuffering(false);
@@ -842,34 +993,35 @@ const ReelSlide = React.memo(function ReelSlide({
                 : "max-h-[82dvh] w-full object-contain"
             }`}
           />
-        ) : videoFailed || (!isVideoSlide && !posterUrl) ? (
-          <div className="relative z-[3] flex max-w-[280px] flex-col items-center gap-3 rounded-2xl bg-black/65 px-5 py-4 text-center text-white/85 backdrop-blur-md">
-            <span className="text-[13px] font-medium text-white/90">
-              {ad.headline || ad.brand_name}
-            </span>
-            <button
-              type="button"
-              data-no-glass="true"
-              onClick={(e) => {
-                e.stopPropagation();
-                if (retryTimerRef.current !== null) {
-                  window.clearTimeout(retryTimerRef.current);
-                  retryTimerRef.current = null;
-                }
-                setReloadNonce((n) => n + 1);
-                setPosterCandidateIdx(0);
-                setPosterLoaded(false);
-                setVideoFailed(false);
-                setVideoRetry(0);
-                setVideoReady(false);
-                setIsBuffering(true);
-              }}
-              className="rounded-full border border-white/25 bg-white/15 px-4 py-1.5 text-[12px] font-semibold text-white active:scale-95"
-            >
-              Prøv igen
-            </button>
-          </div>
         ) : null}
+
+        {/* Failure overlay — absolutely positioned so it can never be pushed off-screen by the poster */}
+        {(videoFailed || (!isVideoSlide && posterExhausted)) && (
+          <div className="pointer-events-none absolute inset-0 z-[4] flex items-center justify-center px-6">
+            <div className="pointer-events-auto flex max-w-[260px] flex-col items-center gap-2.5 rounded-2xl bg-black/70 px-5 py-4 text-center">
+              {!posterLoaded && (
+                <span className="line-clamp-3 text-[13px] font-medium text-white/90">
+                  {ad.headline || ad.brand_name}
+                </span>
+              )}
+              <span className="text-[12px] text-white/70">
+                {isVideoSlide ? "Videoen kunne ikke indlæses" : "Billedet kunne ikke indlæses"}
+              </span>
+              <button
+                type="button"
+                data-no-glass="true"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  autoRecoveredRef.current = false;
+                  hardRetry();
+                }}
+                className="rounded-full border border-white/25 bg-white/15 px-4 py-1.5 text-[12px] font-semibold text-white active:scale-95"
+              >
+                Prøv igen
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* Subtle Buffering Spinner while active video is loading */}
         {isActive && isVideoSlide && !videoReady && !videoFailed && !isPaused && !isPausedByOverlay && (
@@ -1063,7 +1215,7 @@ const ReelSlide = React.memo(function ReelSlide({
 
       {/* Bottom-Left Metadata Overlay — fades out cleanly during 2x hold */}
       <div
-        className={`pointer-events-none absolute inset-x-0 bottom-0 z-10 bg-gradient-to-t from-black/82 via-black/32 to-transparent pb-[calc(max(1.375rem,env(safe-area-inset-bottom,0px)+10px)+70px)] pt-20 transition-opacity duration-150 lg:pb-6 ${
+        className={`pointer-events-none absolute inset-x-0 bottom-0 z-10 bg-gradient-to-t from-black/82 via-black/32 to-transparent pb-[calc(max(1.375rem,env(safe-area-inset-bottom,0px)+10px)+84px)] pt-20 transition-opacity duration-150 lg:pb-9 ${
           isFastForwarding ? "opacity-0" : "opacity-100"
         }`}
       >
@@ -1076,7 +1228,9 @@ const ReelSlide = React.memo(function ReelSlide({
               e.stopPropagation();
               onOpenAiSheet(ad);
             }}
-            className="pointer-events-auto mb-2 inline-flex max-w-full items-center gap-2 rounded-full border border-white/15 bg-white/[0.15] px-3 py-1.5 text-left backdrop-blur-xl transition-transform active:scale-[0.98]"
+            className={`pointer-events-auto mb-2 inline-flex max-w-full items-center gap-2 rounded-full border border-white/15 px-3 py-1.5 text-left transition-transform active:scale-[0.98] ${
+              isActive ? "bg-white/[0.15] backdrop-blur-xl" : "bg-black/40"
+            }`}
           >
             <Sparkles className="h-3.5 w-3.5 shrink-0 text-[#93ADFF]" />
             <span className="truncate text-[12.5px] font-semibold text-white">
@@ -1241,6 +1395,8 @@ export function AdReelsView({
   const engagedCurrentRef = useRef(false);
   const prevIndexRef = useRef(0);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const isScrollingRef = useRef(false);
+  const flushPresignRef = useRef<(() => void) | null>(null);
 
   const brandById = useMemo(
     () => new Map(brands.map((b) => [b.id, b])),
@@ -1260,6 +1416,15 @@ export function AdReelsView({
       profile,
       sessionSeed: seed,
     }).map((a) => a.id);
+    // Kick off presigning for the first slides during the very first render, so
+    // the first video starts on a direct R2 URL instead of waiting for an effect.
+    const byId = new Map(ads.map((a) => [a.id, a]));
+    const firstUrls: Array<string | null | undefined> = [];
+    for (const id of ids.slice(0, 30)) {
+      const a = byId.get(id);
+      if (a) firstUrls.push(a.media_url, a.thumbnail_url, a.fallback_image_url);
+    }
+    requestR2Presign(firstUrls);
     return { initialProfile: profile, initialIds: ids, initialSeed: seed };
   });
 
@@ -1268,11 +1433,22 @@ export function AdReelsView({
 
   // Ordered sequence of ad IDs for the active Reels tab (preserves scroll/feed stability when an ad's favorite/boards update)
   const [feedOrderIds, setFeedOrderIds] = useState<string[]>(initialIds);
+  const [lockedPrefixIds, setLockedPrefixIds] = useState<string[]>([]);
 
   // Sync any newly added or updated ads cleanly into feedOrderIds
   const feedAds = useMemo(() => {
     const resolved: Ad[] = [];
     const seen = new Set<string>();
+    // Slides ABOVE the current one are frozen exactly as they were shown:
+    // removing/inserting one would shift every slide while scrollTop stays put,
+    // which looks like the feed jumping.
+    for (const id of lockedPrefixIds) {
+      const fresh = adsById.get(id);
+      if (fresh && !seen.has(id)) {
+        seen.add(id);
+        resolved.push(fresh);
+      }
+    }
     for (const id of feedOrderIds) {
       const fresh = adsById.get(id);
       if (fresh && !seen.has(id) && isAdAllowedInReelsTab(fresh, activeTab)) {
@@ -1287,7 +1463,7 @@ export function AdReelsView({
       }
     }
     return resolved;
-  }, [feedOrderIds, adsById, ads, activeTab]);
+  }, [lockedPrefixIds, feedOrderIds, adsById, ads, activeTab]);
 
   const feedAdsRef = useRef<Ad[]>(feedAds);
 
@@ -1573,6 +1749,7 @@ export function AdReelsView({
 
       setActiveTab(tab);
       setFeedOrderIds(rebuilt.map((a) => a.id));
+      setLockedPrefixIds([]);
       setActiveIndex(0);
       setActiveReadyIdx(-1);
       setRenderedCount(INITIAL_WINDOW);
@@ -1651,6 +1828,9 @@ export function AdReelsView({
       activeVideoProgressRef.current = 0;
       engagedCurrentRef.current = false;
       setIsPaused(false);
+      setLockedPrefixIds(
+        feedAdsRef.current.slice(0, clamped).map((a) => a.id)
+      );
       setActiveIndex(clamped);
       setRenderedCount((prev) =>
         clamped >= prev - 10
@@ -1661,67 +1841,60 @@ export function AdReelsView({
     [flushDwellForIndex]
   );
 
-  // Batch-presign upcoming R2 video + poster URLs (0 redirects, direct Cloudflare R2 HTTP/2 streaming)
+  // Re-render slides when a presign batch lands — but never mid-swipe: any React
+  // commit during iOS momentum scrolling can make the snap container jump back.
+  useEffect(() => {
+    let pending = false;
+    const flush = () => {
+      if (isScrollingRef.current) {
+        pending = true;
+        return;
+      }
+      pending = false;
+      setSignedVersion((v) => v + 1);
+    };
+    flushPresignRef.current = () => {
+      if (pending) flush();
+    };
+    r2PresignListeners.add(flush);
+    return () => {
+      r2PresignListeners.delete(flush);
+      flushPresignRef.current = null;
+    };
+  }, []);
+
+  // Batch-presign upcoming R2 video + poster URLs (0 redirects, direct Cloudflare R2 streaming)
   useEffect(() => {
     const start = Math.max(0, activeIndex - 1);
-    const end = Math.min(feedAds.length, activeIndex + 36);
-    const missingKeys = new Set<string>();
+    const end = Math.min(feedAds.length, activeIndex + 30);
+    const urls: Array<string | null | undefined> = [];
     for (let i = start; i < end; i++) {
       const item = feedAds[i];
       if (!item) continue;
-      for (const rawUrl of [
-        item.media_url,
-        item.thumbnail_url,
-        item.fallback_image_url,
-      ]) {
-        const key = extractR2KeyFromUrl(rawUrl);
-        if (key && !getCachedDirectR2Url(rawUrl)) {
-          missingKeys.add(key);
-        }
+      urls.push(item.media_url, item.thumbnail_url, item.fallback_image_url);
+      if (Array.isArray(item.carousel_cards)) {
+        for (const c of item.carousel_cards) urls.push(c.media_url, c.thumbnail_url);
       }
     }
-    if (missingKeys.size === 0) return;
-
-    let cancelled = false;
-    fetch("/api/r2-media", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ keys: Array.from(missingKeys).slice(0, 80) }),
-    })
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data: { ok?: boolean; urls?: Record<string, string>; expiresIn?: number } | null) => {
-        if (cancelled || !data?.ok || !data.urls) return;
-        const ttlMs = Math.max(600, data.expiresIn || 7200) * 1000;
-        const expiresAt = Date.now() + ttlMs;
-        let added = 0;
-        for (const [k, signedUrl] of Object.entries(data.urls)) {
-          if (typeof signedUrl === "string" && signedUrl) {
-            r2SignedUrlCache.set(k, { url: signedUrl, expiresAt });
-            added++;
-          }
-        }
-        if (added > 0) {
-          setSignedVersion((v) => v + 1);
-        }
-      })
-      .catch(() => {});
-
-    return () => {
-      cancelled = true;
-    };
+    requestR2Presign(urls);
   }, [feedAds, activeIndex]);
 
-  // Rock-solid passive scroll + scrollend active-index sync (never snaps back on iOS, instant audio cutoff)
+  const hasSlides = feedAds.length > 0;
+
+  // Passive scroll sync. The active index is committed ONLY once the swipe has
+  // settled on a snap point and the finger is up — no React work mid-gesture.
   useEffect(() => {
     const root = scrollContainerRef.current;
     if (!root) return;
 
     let rafId: number | null = null;
     let settleTimer: number | null = null;
+    let settleAttempts = 0;
+    let touching = false;
 
     const silenceDepartingSlide = (exactIdx: number) => {
       const curIdx = prevIndexRef.current;
-      if (Math.abs(exactIdx - curIdx) <= 0.2) return;
+      if (Math.abs(exactIdx - curIdx) <= 0.35) return;
       const departingVideo = root.querySelector<HTMLVideoElement>(
         `[data-reel-index="${curIdx}"] video`
       );
@@ -1731,41 +1904,66 @@ export function AdReelsView({
       }
     };
 
-    const syncIndexFromScroll = (forceSnapCommit = false) => {
+    const trySettle = () => {
+      settleTimer = null;
       const slideHeight = root.clientHeight;
       if (slideHeight <= 0) return;
       const exactIdx = root.scrollTop / slideHeight;
-      silenceDepartingSlide(exactIdx);
       const nearestIdx = Math.round(exactIdx);
-      if (forceSnapCommit || Math.abs(exactIdx - nearestIdx) <= 0.18) {
-        commitSlideTransition(nearestIdx);
+      if (touching) return; // touchend will re-arm the settle check
+      if (Math.abs(exactIdx - nearestIdx) > 0.04 && settleAttempts < 15) {
+        // Still gliding into the snap point; check again shortly.
+        settleAttempts++;
+        settleTimer = window.setTimeout(trySettle, 60);
+        return;
       }
+      settleAttempts = 0;
+      isScrollingRef.current = false;
+      commitSlideTransition(nearestIdx);
+      flushPresignRef.current?.();
+    };
+
+    const armSettle = (delay: number) => {
+      if (settleTimer !== null) window.clearTimeout(settleTimer);
+      settleTimer = window.setTimeout(trySettle, delay);
     };
 
     const handleScroll = () => {
+      isScrollingRef.current = true;
       if (rafId === null) {
         rafId = window.requestAnimationFrame(() => {
           rafId = null;
-          syncIndexFromScroll(false);
+          const slideHeight = root.clientHeight;
+          if (slideHeight > 0) silenceDepartingSlide(root.scrollTop / slideHeight);
         });
       }
-      if (settleTimer !== null) window.clearTimeout(settleTimer);
-      settleTimer = window.setTimeout(() => syncIndexFromScroll(true), 75);
+      armSettle(110);
     };
 
-    const handleScrollEnd = () => {
-      syncIndexFromScroll(true);
+    const handleTouchStart = () => {
+      touching = true;
+    };
+    const handleTouchEnd = () => {
+      touching = false;
+      if (isScrollingRef.current) armSettle(110);
     };
 
     root.addEventListener("scroll", handleScroll, { passive: true });
-    root.addEventListener("scrollend", handleScrollEnd, { passive: true });
+    root.addEventListener("scrollend", trySettle, { passive: true });
+    root.addEventListener("touchstart", handleTouchStart, { passive: true });
+    root.addEventListener("touchend", handleTouchEnd, { passive: true });
+    root.addEventListener("touchcancel", handleTouchEnd, { passive: true });
     return () => {
       root.removeEventListener("scroll", handleScroll);
-      root.removeEventListener("scrollend", handleScrollEnd);
+      root.removeEventListener("scrollend", trySettle);
+      root.removeEventListener("touchstart", handleTouchStart);
+      root.removeEventListener("touchend", handleTouchEnd);
+      root.removeEventListener("touchcancel", handleTouchEnd);
       if (rafId !== null) window.cancelAnimationFrame(rafId);
       if (settleTimer !== null) window.clearTimeout(settleTimer);
+      isScrollingRef.current = false;
     };
-  }, [commitSlideTransition, activeTab, feedAds.length]);
+  }, [commitSlideTransition, hasSlides]);
 
   // Safety timeout: unlock +1 preloading even if a slow/stalled active video takes >900ms
   useEffect(() => {
@@ -1779,7 +1977,7 @@ export function AdReelsView({
   // Priority-gated background preloading: runs ONLY after active slide has its first frame
   useEffect(() => {
     if (activeReadyIdx !== activeIndex) return;
-    preloadReelsWindow(feedAds, activeIndex, 3, 0);
+    preloadReelsWindow(feedAds, activeIndex, 3, 0, resolveFastMediaUrl);
   }, [feedAds, activeIndex, activeReadyIdx]);
 
   const handleTogglePlayPause = useCallback(() => {
@@ -2042,13 +2240,15 @@ export function AdReelsView({
           >
             {visibleSlides.map((ad, idx) => {
               const delta = idx - activeIndex;
-              // True windowed virtualization: mount only [-2..+3] slides so scroll & GPU memory stay constant
+              // Every slide keeps ONE stable snap wrapper element. Only its contents
+              // mount/unmount, so iOS never loses its snap target mid-swipe (that
+              // element swap is what made the feed jump back up).
               if (delta < -2 || delta > 3) {
                 return (
                   <div
                     key={ad.id}
                     data-reel-index={idx}
-                    className="h-full w-full shrink-0 snap-start snap-always bg-black"
+                    className="reel-snap-item h-full w-full shrink-0 snap-start snap-always bg-black"
                   />
                 );
               }
@@ -2065,8 +2265,12 @@ export function AdReelsView({
                       ? "metadata"
                       : "none";
               return (
-              <ReelSlide
+              <div
                 key={ad.id}
+                data-reel-index={idx}
+                className="reel-snap-item h-full w-full shrink-0 snap-start snap-always bg-black"
+              >
+              <ReelSlide
                 ad={ad}
                 brand={brandById.get(ad.brand_id)}
                 rankMeta={rankIndex.get(ad.id)}
@@ -2074,7 +2278,7 @@ export function AdReelsView({
                 isActive={idx === activeIndex}
                 shouldMountVideo={shouldMountVideo}
                 preloadMode={preloadMode}
-                signedVersion={idx !== activeIndex || !isActiveReady ? signedVersion : 0}
+                signedVersion={signedVersion}
                 isMuted={isMuted}
                 isPaused={isPaused}
                 isPausedByOverlay={
@@ -2096,6 +2300,7 @@ export function AdReelsView({
                 onProgress={handleSlideProgress}
                 onMediaReady={handleSlideReady}
               />
+              </div>
               );
             })}
           </div>

@@ -158,7 +158,8 @@ export function preloadReelsWindow(
   ads: Ad[],
   activeIndex: number,
   posterLookahead = 3,
-  videoRangeLookahead = 0
+  videoRangeLookahead = 0,
+  resolveUrl: (url?: string | null) => string | null | undefined = (u) => u
 ): void {
   if (typeof window === "undefined" || ads.length === 0) return;
 
@@ -170,7 +171,9 @@ export function preloadReelsWindow(
       ad.thumbnail_url ||
       ad.fallback_image_url ||
       (ad.media_type !== "video" ? ad.media_url : null);
-    preloadImage(poster);
+    // Preload the exact URL the slide will render (e.g. presigned R2), or the
+    // browser cache never gets a hit and we pay for the image twice.
+    preloadImage(resolveUrl(poster));
     if (ad.brand_logo_url) {
       preloadImage(ad.brand_logo_url);
     }
