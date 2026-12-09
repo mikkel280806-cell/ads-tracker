@@ -15,6 +15,7 @@ import {
   User,
 } from "lucide-react";
 import type { Ad, AdAiAnalysis, AdFunnelStage } from "@/lib/types";
+import { detectSeasonalSale } from "@/lib/seasonal-sales";
 
 interface AiAnalysisPanelProps {
   ad: Ad;
@@ -454,6 +455,7 @@ export function AiAnalysisPanel({ ad, onUpdateAd }: AiAnalysisPanelProps) {
       ...(Array.isArray(analysis.visual_tags) ? analysis.visual_tags : []),
     ])
   ).slice(0, 10);
+  const seasonalSale = detectSeasonalSale(ad, analysis);
 
   return (
     <div className="space-y-3.5">
@@ -461,6 +463,7 @@ export function AiAnalysisPanel({ ad, onUpdateAd }: AiAnalysisPanelProps) {
       {(analysis.creative_format ||
         analysis.funnel_stage ||
         analysis.awareness_level ||
+        seasonalSale ||
         analysis.scene_description ||
         visualTags.length > 0) && (
         <div className="space-y-3 rounded-2xl border border-[#ECEFF5] bg-white p-4">
@@ -471,16 +474,23 @@ export function AiAnalysisPanel({ ad, onUpdateAd }: AiAnalysisPanelProps) {
                 Creative Data Enrichment
               </h3>
             </div>
-            {analysis.is_ai_generated === "yes" && (
-              <span className="rounded-md bg-[#0027eb]/[0.08] px-2 py-0.5 text-[10.5px] font-semibold text-[#0027eb]">
-                AI-Generated
-              </span>
-            )}
-            {analysis.is_ai_generated === "no" && (
-              <span className="rounded-md bg-[#F1F5F9] px-2 py-0.5 text-[10.5px] font-semibold text-[#475569]">
-                Live Action / Filmed
-              </span>
-            )}
+            <div className="flex flex-wrap items-center gap-1.5">
+              {seasonalSale && (
+                <span className="rounded-md border border-[#FDE68A] bg-[#FEF3C7] px-2 py-0.5 text-[10.5px] font-semibold text-[#92400E]">
+                  {seasonalSale}
+                </span>
+              )}
+              {analysis.is_ai_generated === "yes" && (
+                <span className="rounded-md bg-[#0027eb]/[0.08] px-2 py-0.5 text-[10.5px] font-semibold text-[#0027eb]">
+                  AI-Generated
+                </span>
+              )}
+              {analysis.is_ai_generated === "no" && (
+                <span className="rounded-md bg-[#F1F5F9] px-2 py-0.5 text-[10.5px] font-semibold text-[#475569]">
+                  Live Action / Filmed
+                </span>
+              )}
+            </div>
           </div>
 
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">

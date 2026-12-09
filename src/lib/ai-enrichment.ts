@@ -9,6 +9,11 @@ import type {
   AdCreativeFormat,
   AdFunnelStage,
 } from "@/lib/types";
+import {
+  detectSeasonalSale,
+  normalizeSeasonalSale,
+  SEASONAL_SALE_TAGS,
+} from "@/lib/seasonal-sales";
 
 const GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta/models";
 
@@ -82,6 +87,7 @@ Rules:
 - is_ai_generated: "yes" if visuals/characters/voice appear AI-generated (AI avatars, Sora/Veo/Runway scenes, AI cartoon/claymation/Pixar), "no" if real filming/design, "uncertain" if ambiguous.
 - funnel_stage: "TOF" (cold audience discovery, entertainment, broad problem/curiosity), "MOF" (education, product mechanism, comparisons, social proof), or "BOF" (direct discount, urgency, bundle offer, retargeting).
 - awareness_level (Eugene Schwartz): "Unaware", "Problem Aware", "Solution Aware", "Product Aware", or "Most Aware".
+- seasonal_sale: pick the matching seasonal event tag ONLY if the creative/copy clearly promotes a seasonal campaign or holiday sale ("Black Friday", "Cyber Monday", "Christmas Sale", "New Year Sale", "Valentine's Day", "Easter Sale", "Mother's Day", "Father's Day", "Spring Sale", "Summer Sale", "Back to School", "Fall / Autumn Sale", "Halloween", "Singles' Day", "Winter Sale", "Seasonal Sale"), otherwise "none".
 - scene_description: 2-3 literal, concrete sentences describing what actually happens visually in the video/image (characters, setting, objects, art style, actions, on-screen text) so a user searching what happens inside the video finds it immediately.
 - visual_tags: 6-12 lowercase searchable keywords covering objects, visual style, art style synonyms (e.g. if claymation include "claymation", "clay", "stop motion"; if Pixar include "pixar", "3d animation", "cgi"; if drama include "drama", "storytelling"), actions, setting, and product type.
 - content_style: concise 2-4 word creative summary (e.g. "AI Claymation Story", "Founder Story", "UGC Problem-Solution").
@@ -133,6 +139,10 @@ const AI_ANALYSIS_RESPONSE_SCHEMA = {
     awareness_level: {
       type: "STRING",
       enum: AWARENESS_LEVELS,
+    },
+    seasonal_sale: {
+      type: "STRING",
+      enum: ["none", ...SEASONAL_SALE_TAGS],
     },
     scene_description: { type: "STRING" },
     visual_tags: {
@@ -385,7 +395,8 @@ export function hasRichTaxonomy(value: unknown): value is AdAiAnalysis {
 export function normalizeAiAnalysis(
   raw: Record<string, unknown>,
   model: string,
-  analyzedAt = new Date().toISOString()
+  analyzedAt = new Date().toISOString(),
+  ad?: Partial<Ad>
 ): AdAiAnalysis {
   const rawScores = (raw.scores && typeof raw.scores === "object"
     ? raw.scores
@@ -403,7 +414,7 @@ export function normalizeAiAnalysis(
   const contentStyle = cleanText(raw.content_style, "Direct Response", 80);
   const creativeFormat = normalizeCreativeFormat(raw.creative_format, contentStyle);
   const visualStyle = normalizeKeywordArray(raw.visual_style, 6);
-  const visualTags = normalizeKeywordArray(raw.visual_tags, 14);
+  const baseVisualTags = normalizeKeywordArray(raw.visual_tags, 14);
   const visualHook = cleanText(
     raw.visual_hook,
     "Product-focused opening frame designed to clarify the offer quickly.",
@@ -420,6 +431,23 @@ export function normalizeAiAnalysis(
     600
   );
 
+  const explicitSeasonal = normalizeSeasonalSale(raw.seasonal_sale);
+  const seasonalSale =
+    explicitSeasonal ??
+    detectSeasonalSale(ad || {}, {
+      scene_description: sceneDescription,
+      semantic_summary: semanticSummary,
+      visual_hook: visualHook,
+      visual_tags: baseVisualTags,
+    });
+  const visualTags = Array.from(
+    new Set(
+      seasonalSale
+        ? [...baseVisualTags, "seasonal sale", seasonalSale.toLowerCase()]
+        : baseVisualTags
+    )
+  ).slice(0, 16);
+
   return {
     scores: {
       curiosity: clampScore(rawScores.curiosity),
@@ -435,6 +463,7 @@ export function normalizeAiAnalysis(
     is_ai_generated: normalizeAiFlag(raw.is_ai_generated),
     funnel_stage: normalizeFunnelStage(raw.funnel_stage),
     awareness_level: normalizeAwarenessLevel(raw.awareness_level),
+    seasonal_sale: seasonalSale,
     scene_description: sceneDescription,
     visual_tags: visualTags,
     creative_target: cleanText(raw.creative_target, "General DTC shoppers", 260),
@@ -728,7 +757,7 @@ export async function analyzeAdWithGemini(ad: Ad): Promise<{
       parsed = JSON.parse(match[0]) as Record<string, unknown>;
     }
 
-    const analysis = normalizeAiAnalysis(parsed, model);
+    const analysis = normalizeAiAnalysis(parsed, model, new Date().toISOString(), ad);
     return { analysis, model, usedMedia, thumbPart };
   }
 
@@ -932,6 +961,9 @@ export function buildAdEmbeddingText(
     }
     if (effectiveAnalysis.awareness_level) {
       segments.push(`Awareness: ${effectiveAnalysis.awareness_level}`);
+    }
+    if (effectiveAnalysis.seasonal_sale) {
+      segments.push(`Seasonal Sale: ${effectiveAnalysis.seasonal_sale}`);
     }
     if (effectiveAnalysis.scene_description) {
       segments.push(`Scene: ${effectiveAnalysis.scene_description}`);

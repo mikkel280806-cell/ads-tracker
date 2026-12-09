@@ -71,6 +71,25 @@ const AWARENESS_LEVELS = [
   "Most Aware",
 ];
 
+const SEASONAL_SALE_TAGS = [
+  "Black Friday",
+  "Cyber Monday",
+  "Christmas Sale",
+  "New Year Sale",
+  "Valentine's Day",
+  "Easter Sale",
+  "Mother's Day",
+  "Father's Day",
+  "Spring Sale",
+  "Summer Sale",
+  "Back to School",
+  "Fall / Autumn Sale",
+  "Halloween",
+  "Singles' Day",
+  "Winter Sale",
+  "Seasonal Sale",
+];
+
 // Verified Gemini 3.5 Flash-Lite + Gemini Embedding 2 pricing (USD per 1M tokens)
 const PRICING = {
   directInputPer1M: 0.3,
@@ -110,6 +129,7 @@ Rules:
 - is_ai_generated: "yes" if visuals/characters/voice appear AI-generated (AI avatars, Sora/Veo/Runway scenes, AI cartoon/claymation/Pixar), "no" if real filming/design, "uncertain" if ambiguous.
 - funnel_stage: "TOF" (cold audience discovery, entertainment, broad problem/curiosity), "MOF" (education, product mechanism, comparisons, social proof), or "BOF" (direct discount, urgency, bundle offer, retargeting).
 - awareness_level (Eugene Schwartz): "Unaware", "Problem Aware", "Solution Aware", "Product Aware", or "Most Aware".
+- seasonal_sale: pick a matching seasonal sale tag ONLY if the creative/copy clearly promotes a holiday/seasonal campaign ("Black Friday", "Cyber Monday", "Christmas Sale", "New Year Sale", "Valentine's Day", "Easter Sale", "Mother's Day", "Father's Day", "Spring Sale", "Summer Sale", "Back to School", "Fall / Autumn Sale", "Halloween", "Singles' Day", "Winter Sale", "Seasonal Sale"), otherwise "none".
 - scene_description: 2-3 literal, concrete sentences describing what actually happens visually in the video/image (characters, setting, objects, art style, actions, on-screen text) so a user searching what happens inside the video finds it immediately.
 - visual_tags: 6-12 lowercase searchable keywords covering objects, visual style, art style synonyms (e.g. if claymation include "claymation", "clay", "stop motion"; if Pixar include "pixar", "3d animation", "cgi"; if drama include "drama", "storytelling"), actions, setting, and product type.
 - content_style: concise 2-4 word creative summary (e.g. "AI Claymation Story", "Founder Story", "UGC Problem-Solution").
@@ -161,6 +181,10 @@ const RESPONSE_SCHEMA = {
     awareness_level: {
       type: "STRING",
       enum: AWARENESS_LEVELS,
+    },
+    seasonal_sale: {
+      type: "STRING",
+      enum: ["none", ...SEASONAL_SALE_TAGS],
     },
     scene_description: { type: "STRING" },
     visual_tags: {
@@ -239,6 +263,7 @@ function parseArgs(argv) {
     concurrency: 5,
     dryRun: false,
     poll: null,
+    pollAll: false,
     out: null,
     help: false,
   };
@@ -250,13 +275,14 @@ function parseArgs(argv) {
     else if (arg === "--force") opts.force = true;
     else if (arg === "--embed-only") opts.embedOnly = true;
     else if (arg === "--dry-run") opts.dryRun = true;
+    else if (arg === "--poll-all") opts.pollAll = true;
     else if (arg.startsWith("--mode=")) opts.mode = arg.slice("--mode=".length).toLowerCase();
     else if (arg.startsWith("--limit=")) {
       const raw = arg.slice("--limit=".length).toLowerCase();
       opts.limit = raw === "all" ? 100_000 : Math.max(1, Number(raw) || 50);
     } else if (arg.startsWith("--brand=")) opts.brand = arg.slice("--brand=".length).trim();
     else if (arg.startsWith("--concurrency=")) {
-      opts.concurrency = Math.min(20, Math.max(1, Number(arg.slice("--concurrency=".length)) || 5));
+      opts.concurrency = Math.min(24, Math.max(1, Number(arg.slice("--concurrency=".length)) || 5));
     } else if (arg.startsWith("--poll=")) opts.poll = arg.slice("--poll=".length).trim();
     else if (arg.startsWith("--out=")) opts.out = arg.slice("--out=".length).trim();
   }
@@ -391,6 +417,13 @@ function normalizeKeywordArray(value, maxItems = 12) {
   return out;
 }
 
+function normalizeSeasonalSale(raw) {
+  if (typeof raw !== "string") return null;
+  const clean = raw.trim();
+  if (!clean || clean.toLowerCase() === "none") return null;
+  return SEASONAL_SALE_TAGS.find((t) => t.toLowerCase() === clean.toLowerCase()) || null;
+}
+
 function normalizeAiAnalysis(raw, model, analyzedAt = new Date().toISOString()) {
   const scores = raw?.scores && typeof raw.scores === "object" ? raw.scores : {};
   const persona = raw?.persona && typeof raw.persona === "object" ? raw.persona : {};
@@ -401,7 +434,15 @@ function normalizeAiAnalysis(raw, model, analyzedAt = new Date().toISOString()) 
   const contentStyle = cleanText(raw?.content_style, "Direct Response", 80);
   const creativeFormat = normalizeCreativeFormat(raw?.creative_format, contentStyle);
   const visualStyle = normalizeKeywordArray(raw?.visual_style, 6);
-  const visualTags = normalizeKeywordArray(raw?.visual_tags, 14);
+  const baseTags = normalizeKeywordArray(raw?.visual_tags, 14);
+  const seasonalSale = normalizeSeasonalSale(raw?.seasonal_sale);
+  const visualTags = Array.from(
+    new Set(
+      seasonalSale
+        ? [...baseTags, "seasonal sale", seasonalSale.toLowerCase()]
+        : baseTags
+    )
+  ).slice(0, 16);
   const visualHook = cleanText(
     raw?.visual_hook,
     "Product-focused opening frame clarifying the core offer.",
@@ -433,6 +474,7 @@ function normalizeAiAnalysis(raw, model, analyzedAt = new Date().toISOString()) 
     is_ai_generated: normalizeAiFlag(raw?.is_ai_generated),
     funnel_stage: normalizeFunnelStage(raw?.funnel_stage),
     awareness_level: normalizeAwarenessLevel(raw?.awareness_level),
+    seasonal_sale: seasonalSale,
     scene_description: sceneDescription,
     visual_tags: visualTags,
     creative_target: cleanText(raw?.creative_target, "General DTC shoppers", 260),
@@ -637,34 +679,58 @@ function formatPgVector(values) {
   return `[${values.map((v) => Number((v / norm).toFixed(6))).join(",")}]`;
 }
 
+const RETRY_DELAYS_MS = [1200, 2500, 5000];
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+function isRetryableStatus(status) {
+  return status === 429 || status === 500 || status === 503;
+}
+
 async function embedTextOnly(text, apiKey, embeddingModel) {
-  const res = await fetch(
-    `${GEMINI_API_BASE}/models/${encodeURIComponent(embeddingModel)}:embedContent`,
-    {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "x-goog-api-key": apiKey,
-      },
-      body: JSON.stringify({
-        model: `models/${embeddingModel}`,
-        content: { parts: [{ text: text.slice(0, 6000) }] },
-        taskType: "RETRIEVAL_DOCUMENT",
-        outputDimensionality: EMBEDDING_DIM,
-      }),
-      signal: AbortSignal.timeout(15_000),
+  let lastError = null;
+  for (let attempt = 0; attempt <= RETRY_DELAYS_MS.length; attempt++) {
+    try {
+      const res = await fetch(
+        `${GEMINI_API_BASE}/models/${encodeURIComponent(embeddingModel)}:embedContent`,
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "x-goog-api-key": apiKey,
+          },
+          body: JSON.stringify({
+            model: `models/${embeddingModel}`,
+            content: { parts: [{ text: text.slice(0, 6000) }] },
+            taskType: "RETRIEVAL_DOCUMENT",
+            outputDimensionality: EMBEDDING_DIM,
+          }),
+          signal: AbortSignal.timeout(15_000),
+        }
+      );
+      if (isRetryableStatus(res.status) && attempt < RETRY_DELAYS_MS.length) {
+        await res.text().catch(() => "");
+        await sleep(RETRY_DELAYS_MS[attempt]);
+        continue;
+      }
+      if (!res.ok) {
+        const t = await res.text().catch(() => "");
+        throw new Error(`Embed API ${res.status}: ${t.slice(0, 200)}`);
+      }
+      const data = await res.json();
+      const vals = data?.embedding?.values;
+      if (!Array.isArray(vals) || vals.length !== EMBEDDING_DIM) {
+        throw new Error(`Unexpected embedding length: ${vals?.length ?? 0}`);
+      }
+      return formatPgVector(vals);
+    } catch (err) {
+      lastError = err;
+      if (attempt < RETRY_DELAYS_MS.length) {
+        await sleep(RETRY_DELAYS_MS[attempt]);
+        continue;
+      }
     }
-  );
-  if (!res.ok) {
-    const t = await res.text().catch(() => "");
-    throw new Error(`Embed API ${res.status}: ${t.slice(0, 200)}`);
   }
-  const data = await res.json();
-  const vals = data?.embedding?.values;
-  if (!Array.isArray(vals) || vals.length !== EMBEDDING_DIM) {
-    throw new Error(`Unexpected embedding length: ${vals?.length ?? 0}`);
-  }
-  return formatPgVector(vals);
+  throw lastError || new Error("Embed text failed");
 }
 
 async function embedAdMultimodal(text, visualPart, apiKey, embeddingModel) {
@@ -672,42 +738,55 @@ async function embedAdMultimodal(text, visualPart, apiKey, embeddingModel) {
     return embedTextOnly(text, apiKey, embeddingModel);
   }
 
-  try {
-    const res = await fetch(
-      `${GEMINI_API_BASE}/models/${encodeURIComponent(embeddingModel)}:embedContent`,
-      {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "x-goog-api-key": apiKey,
-        },
-        body: JSON.stringify({
-          model: `models/${embeddingModel}`,
-          content: {
-            parts: [
-              { text: text.slice(0, 6000) },
-              {
-                inline_data: {
-                  mime_type: visualPart.inlineData.mimeType,
-                  data: visualPart.inlineData.data,
-                },
-              },
-            ],
+  for (let attempt = 0; attempt <= RETRY_DELAYS_MS.length; attempt++) {
+    try {
+      const res = await fetch(
+        `${GEMINI_API_BASE}/models/${encodeURIComponent(embeddingModel)}:embedContent`,
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "x-goog-api-key": apiKey,
           },
-          outputDimensionality: EMBEDDING_DIM,
-        }),
-        signal: AbortSignal.timeout(18_000),
+          body: JSON.stringify({
+            model: `models/${embeddingModel}`,
+            content: {
+              parts: [
+                { text: text.slice(0, 6000) },
+                {
+                  inline_data: {
+                    mime_type: visualPart.inlineData.mimeType,
+                    data: visualPart.inlineData.data,
+                  },
+                },
+              ],
+            },
+            outputDimensionality: EMBEDDING_DIM,
+          }),
+          signal: AbortSignal.timeout(18_000),
+        }
+      );
+      if (res.ok) {
+        const data = await res.json();
+        const vals = data?.embedding?.values;
+        if (Array.isArray(vals) && vals.length === EMBEDDING_DIM) {
+          return formatPgVector(vals);
+        }
+        break;
       }
-    );
-    if (res.ok) {
-      const data = await res.json();
-      const vals = data?.embedding?.values;
-      if (Array.isArray(vals) && vals.length === EMBEDDING_DIM) {
-        return formatPgVector(vals);
+      if (isRetryableStatus(res.status) && attempt < RETRY_DELAYS_MS.length) {
+        await res.text().catch(() => "");
+        await sleep(RETRY_DELAYS_MS[attempt]);
+        continue;
+      }
+      // Non-429/5xx rejection on multimodal: fall back to text-only embedding
+      break;
+    } catch {
+      if (attempt < RETRY_DELAYS_MS.length) {
+        await sleep(RETRY_DELAYS_MS[attempt]);
+        continue;
       }
     }
-  } catch {
-    // Fallback cleanly to text-only embedding below
   }
 
   return embedTextOnly(text, apiKey, embeddingModel);
@@ -999,7 +1078,14 @@ async function submitBatchJob(rows, opts, apiKey, analysisModel) {
   );
 }
 
-async function pollAndIngestBatchJob(supabase, jobName, apiKey, analysisModel, embeddingModel) {
+async function pollAndIngestBatchJob(
+  supabase,
+  jobName,
+  apiKey,
+  analysisModel,
+  embeddingModel,
+  concurrency = 12
+) {
   const statusRes = await fetch(`${GEMINI_API_BASE}/${jobName}`, {
     headers: { "x-goog-api-key": apiKey },
   });
@@ -1016,7 +1102,7 @@ async function pollAndIngestBatchJob(supabase, jobName, apiKey, analysisModel, e
     console.log(`Stats:     ${JSON.stringify(job.metadata.batchStats)}`);
   }
 
-  if (!job.done && state !== "JOB_STATE_SUCCEEDED") {
+  if (!job.done && state !== "JOB_STATE_SUCCEEDED" && state !== "BATCH_STATE_SUCCEEDED") {
     console.log("Job is still running. Re-run the same --poll command later.");
     return;
   }
@@ -1044,9 +1130,9 @@ async function pollAndIngestBatchJob(supabase, jobName, apiKey, analysisModel, e
 
   const text = await dlRes.text();
   const lines = text.split("\n").map((l) => l.trim()).filter(Boolean);
-  console.log(`Ingesting ${lines.length} batch results with multimodal embeddings into Supabase...`);
+  console.log(`Parsed ${lines.length} batch results; prefetching Supabase rows in 200-item chunks...`);
 
-  let ingested = 0;
+  const parsedEntries = [];
   let failed = 0;
 
   for (const line of lines) {
@@ -1062,48 +1148,97 @@ async function pollAndIngestBatchJob(supabase, jobName, apiKey, analysisModel, e
         failed += 1;
         continue;
       }
-
       const parsed = JSON.parse(rawText);
-      const analysis = normalizeAiAnalysis(parsed, analysisModel);
-
-      const { data: existing } = await supabase
-        .from("adtrack_ads")
-        .select("payload")
-        .eq("id", adId)
-        .maybeSingle();
-
-      if (!existing?.payload) {
-        failed += 1;
-        continue;
-      }
-
-      const ad = existing.payload;
-      const thumbPart = await fetchImagePart(ad);
-      const pgVec = await embedAdMultimodal(
-        buildEmbeddingText(ad, analysis),
-        thumbPart,
-        apiKey,
-        embeddingModel
-      );
-
-      const update = buildAdUpdatePayload(ad, analysis, analysisModel, pgVec);
-      const { error: upErr } = await supabase
-        .from("adtrack_ads")
-        .update(update)
-        .eq("id", adId);
-
-      if (upErr) throw new Error(upErr.message);
-      ingested += 1;
-      if (ingested % 25 === 0 || ingested === lines.length) {
-        console.log(`  Ingested ${ingested}/${lines.length} (failed=${failed})`);
-      }
-    } catch (err) {
+      parsedEntries.push({ adId, parsed });
+    } catch {
       failed += 1;
-      console.error(`  [INGEST FAIL]: ${err.message}`);
     }
   }
 
-  console.log(`\nBatch ingest complete! Ingested ${ingested}/${lines.length} (${failed} failed).`);
+  const existingById = new Map();
+  const allIds = parsedEntries.map((e) => e.adId);
+  for (let i = 0; i < allIds.length; i += 200) {
+    const chunkIds = allIds.slice(i, i + 200);
+    const { data: rows, error: selErr } = await supabase
+      .from("adtrack_ads")
+      .select("id, payload, creative_format, embedding")
+      .in("id", chunkIds);
+    if (selErr) {
+      throw new Error(`Supabase prefetch failed: ${selErr.message}`);
+    }
+    for (const r of rows || []) {
+      existingById.set(r.id, r);
+    }
+  }
+
+  const pendingEntries = [];
+  let skipped = 0;
+  for (const item of parsedEntries) {
+    const row = existingById.get(item.adId);
+    if (!row?.payload) {
+      failed += 1;
+      continue;
+    }
+    if (row.creative_format && row.embedding) {
+      skipped += 1;
+      continue;
+    }
+    pendingEntries.push({ ...item, ad: row.payload });
+  }
+
+  console.log(
+    `Ingesting ${pendingEntries.length} pending ads (skipped=${skipped}, pre-failed=${failed}, concurrency=${concurrency})...`
+  );
+
+  let ingested = 0;
+  let processed = 0;
+  let cursor = 0;
+
+  async function worker() {
+    while (cursor < pendingEntries.length) {
+      const idx = cursor++;
+      const { adId, parsed, ad } = pendingEntries[idx];
+      try {
+        const analysis = normalizeAiAnalysis(parsed, analysisModel);
+        const thumbPart = await fetchImagePart(ad);
+        const pgVec = await embedAdMultimodal(
+          buildEmbeddingText(ad, analysis),
+          thumbPart,
+          apiKey,
+          embeddingModel
+        );
+        const update = buildAdUpdatePayload(ad, analysis, analysisModel, pgVec);
+        const { error: upErr } = await supabase
+          .from("adtrack_ads")
+          .update(update)
+          .eq("id", adId);
+        if (upErr) throw new Error(upErr.message);
+        ingested += 1;
+      } catch (err) {
+        failed += 1;
+        console.error(`  [INGEST FAIL] ${adId}: ${err.message}`);
+      } finally {
+        processed += 1;
+        if (processed % 50 === 0 || processed === pendingEntries.length) {
+          console.log(
+            `  Ingested ${ingested}/${pendingEntries.length} (skipped=${skipped}, failed=${failed})`
+          );
+        }
+      }
+    }
+  }
+
+  if (pendingEntries.length > 0) {
+    const workers = Array.from(
+      { length: Math.min(concurrency, pendingEntries.length) },
+      () => worker()
+    );
+    await Promise.all(workers);
+  }
+
+  console.log(
+    `\nBatch ingest complete! Ingested ${ingested}/${lines.length} (skipped=${skipped}, failed=${failed}).`
+  );
 }
 
 async function main() {
@@ -1146,9 +1281,39 @@ Flags:
   const analysisModel = process.env.GEMINI_ANALYSIS_MODEL?.trim() || DEFAULT_ANALYSIS_MODEL;
   const embeddingModel = process.env.GEMINI_EMBEDDING_MODEL?.trim() || DEFAULT_EMBEDDING_MODEL;
 
+  if (opts.pollAll) {
+    if (!apiKey) throw new Error("GEMINI_API_KEY is required for --poll-all");
+    const jobsPath = path.resolve(process.cwd(), ".tmp/active-batch-jobs.json");
+    if (!fs.existsSync(jobsPath)) {
+      throw new Error("No .tmp/active-batch-jobs.json file found.");
+    }
+    const jobs = JSON.parse(fs.readFileSync(jobsPath, "utf8"));
+    const ingestConcurrency = Math.min(24, Math.max(1, opts.concurrency || 12));
+    for (const j of jobs) {
+      console.log(`\n=== Polling Part ${j.part || "?"}: ${j.jobName} ===`);
+      await pollAndIngestBatchJob(
+        supabase,
+        j.jobName,
+        apiKey,
+        analysisModel,
+        embeddingModel,
+        ingestConcurrency
+      );
+    }
+    return;
+  }
+
   if (opts.poll) {
     if (!apiKey) throw new Error("GEMINI_API_KEY is required for --poll");
-    await pollAndIngestBatchJob(supabase, opts.poll, apiKey, analysisModel, embeddingModel);
+    const ingestConcurrency = Math.min(24, Math.max(1, opts.concurrency || 12));
+    await pollAndIngestBatchJob(
+      supabase,
+      opts.poll,
+      apiKey,
+      analysisModel,
+      embeddingModel,
+      ingestConcurrency
+    );
     return;
   }
 

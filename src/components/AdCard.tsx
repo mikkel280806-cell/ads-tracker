@@ -13,6 +13,7 @@ import {
   Play,
 } from "lucide-react";
 import type { Ad, Board } from "@/lib/types";
+import { detectSeasonalSale } from "@/lib/seasonal-sales";
 import { flattenFoldersForPicker } from "@/lib/folder-tree";
 import { getActiveDays, isVideoMediaUrl } from "@/lib/url-parser";
 import { preloadImage, preloadVideo } from "@/lib/media-preloader";
@@ -132,6 +133,7 @@ export const AdCard = React.memo(function AdCard({
   const isInstagram = ad.source_type === "instagram" || ad.tags.includes("instagram");
 
   const activeDays = getActiveDays(ad.started_running_at);
+  const seasonalSale = !isOrganic ? detectSeasonalSale(ad) : null;
   const inFolders = ad.board_ids.length > 0;
   const savedBoardName = inFolders
     ? boards.find((b) => ad.board_ids.includes(b.id))?.name
@@ -223,15 +225,22 @@ export const AdCard = React.memo(function AdCard({
             )}
           </span>
         ) : (
-          /* Crisp Green-Dot Days Running Pill */
-          <span className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-[#EAECEF] bg-white px-2 py-0.5 font-mono-num text-[11px] font-medium text-[#334155]">
-            <span
-              className={`h-1.5 w-1.5 rounded-full ${
-                ad.is_active ? "bg-[#22C55E]" : "bg-[#94A3B8]"
-              }`}
-            />
-            {activeDays} D
-          </span>
+          <div className="flex shrink-0 items-center gap-1.5">
+            {seasonalSale && (
+              <span className="inline-flex items-center rounded-md border border-[#FDE68A] bg-[#FEF3C7] px-1.5 py-0.5 text-[10px] font-semibold text-[#92400E]">
+                {seasonalSale}
+              </span>
+            )}
+            {/* Crisp Green-Dot Days Running Pill */}
+            <span className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-[#EAECEF] bg-white px-2 py-0.5 font-mono-num text-[11px] font-medium text-[#334155]">
+              <span
+                className={`h-1.5 w-1.5 rounded-full ${
+                  ad.is_active ? "bg-[#22C55E]" : "bg-[#94A3B8]"
+                }`}
+              />
+              {activeDays} D
+            </span>
+          </div>
         )}
       </div>
 

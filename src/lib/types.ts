@@ -42,6 +42,24 @@ export type AdAwarenessLevel =
 
 export type AdAiGeneratedFlag = "yes" | "no" | "uncertain";
 
+export type AdSeasonalSale =
+  | "Black Friday"
+  | "Cyber Monday"
+  | "Christmas Sale"
+  | "New Year Sale"
+  | "Valentine's Day"
+  | "Easter Sale"
+  | "Mother's Day"
+  | "Father's Day"
+  | "Spring Sale"
+  | "Summer Sale"
+  | "Back to School"
+  | "Fall / Autumn Sale"
+  | "Halloween"
+  | "Singles' Day"
+  | "Winter Sale"
+  | "Seasonal Sale";
+
 export interface AdAiAnalysis {
   scores: {
     curiosity: number;     // 0-100
@@ -57,6 +75,7 @@ export interface AdAiAnalysis {
   is_ai_generated?: AdAiGeneratedFlag;
   funnel_stage?: AdFunnelStage;
   awareness_level?: AdAwarenessLevel;
+  seasonal_sale?: AdSeasonalSale | null;
   scene_description?: string; // 2-3 literal sentences describing visual content/actions
   visual_tags?: string[];     // 6-12 lowercase searchable keywords
   creative_target: string;    // e.g. "Women curious about teeth whitening"

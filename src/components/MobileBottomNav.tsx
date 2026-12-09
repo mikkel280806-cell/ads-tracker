@@ -1,7 +1,9 @@
 "use client";
 
-import React from "react";
+import React, { useRef } from "react";
 import { Folder, Search, Send, Store, User } from "lucide-react";
+import { LiquidGlass } from "@/components/ui/glass-tab-bar-utils/liquid-glass";
+import { useActiveIndicator } from "@/components/ui/glass-tab-bar-utils/use-active-indicator";
 
 export type MobileNavTarget =
   | "shops"
@@ -38,8 +40,18 @@ function ReelsIcon({ active }: { active: boolean }) {
         strokeWidth={active ? 2.2 : 1.85}
       />
       <path d="M3.5 8.5H20.5" stroke="currentColor" strokeWidth="1.7" />
-      <path d="M9 3.5L7.2 8.5" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" />
-      <path d="M15 3.5L13.2 8.5" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" />
+      <path
+        d="M9 3.5L7.2 8.5"
+        stroke="currentColor"
+        strokeWidth="1.7"
+        strokeLinecap="round"
+      />
+      <path
+        d="M15 3.5L13.2 8.5"
+        stroke="currentColor"
+        strokeWidth="1.7"
+        strokeLinecap="round"
+      />
       <path
         d="M10.2 11.75L15.1 14.5L10.2 17.25V11.75Z"
         fill="currentColor"
@@ -58,16 +70,8 @@ export function MobileBottomNav({
 }: MobileBottomNavProps) {
   const currentTab: MobileNavTarget = reelsOpen ? "reels" : activeView;
   const darkMode = reelsOpen;
-
-  const pillSurfaceClass = darkMode
-    ? "border-white/[0.14] bg-[#16161A]/68 text-white/75 shadow-[0_10px_32px_rgba(0,0,0,0.5)]"
-    : "border-[#0F172A]/[0.09] bg-white/78 text-[#64748B] shadow-[0_10px_30px_-6px_rgba(15,23,42,0.15)]";
-
-  const activeItemClass = darkMode
-    ? "bg-white/[0.18] text-white"
-    : "bg-[#0F172A]/[0.08] text-[#0027eb]";
-
-  const itemHoverClass = darkMode ? "hover:text-white" : "hover:text-[#0F172A]";
+  const containerRef = useRef<HTMLDivElement>(null);
+  const rect = useActiveIndicator(containerRef, '[aria-current="page"]');
 
   const items: Array<{
     id: MobileNavTarget;
@@ -128,7 +132,7 @@ export function MobileBottomNav({
                   ? "ring-2 ring-white"
                   : "ring-2 ring-[#0027eb]"
                 : darkMode
-                  ? "ring-1 ring-white/35"
+                  ? "ring-1 ring-white/40"
                   : "ring-1 ring-[#CBD5E1]"
             }`}
           />
@@ -138,7 +142,7 @@ export function MobileBottomNav({
               active
                 ? "bg-[#0027eb] text-white"
                 : darkMode
-                  ? "bg-white/20 text-white"
+                  ? "bg-white/25 text-white"
                   : "bg-[#0F172A] text-white"
             }`}
           >
@@ -152,34 +156,69 @@ export function MobileBottomNav({
 
   return (
     <div
-      className="flake-mobile-nav pointer-events-none fixed inset-x-0 bottom-0 z-[70] flex justify-center px-3 lg:hidden"
+      className={`flake-mobile-nav pointer-events-none fixed inset-x-0 bottom-0 z-[70] flex justify-center px-3 lg:hidden ${
+        darkMode ? "dark" : ""
+      }`}
       style={{
-        paddingBottom: "max(0.75rem, calc(env(safe-area-inset-bottom, 0px) * 0.65 + 6px))",
+        paddingBottom: "max(1.375rem, calc(env(safe-area-inset-bottom, 0px) + 10px))",
       }}
     >
-      <nav
-        aria-label="Hovednavigation"
-        className={`pointer-events-auto flex w-full max-w-[388px] items-center justify-between gap-1 rounded-full border p-1 backdrop-blur-2xl transition-colors duration-200 ${pillSurfaceClass}`}
+      <LiquidGlass
+        asChild
+        className="pointer-events-auto w-full max-w-[388px] rounded-full p-1"
       >
-        {items.map((item) => {
-          const active = currentTab === item.id;
-          return (
-            <button
-              key={item.id}
-              type="button"
-              data-no-glass="true"
-              aria-label={item.label}
-              aria-current={active ? "page" : undefined}
-              onClick={() => onSelect(item.id)}
-              className={`flex h-11 flex-1 items-center justify-center rounded-full transition-all duration-150 active:scale-90 ${
-                active ? activeItemClass : itemHoverClass
-              }`}
-            >
-              {item.renderIcon(active)}
-            </button>
-          );
-        })}
-      </nav>
+        <nav aria-label="Hovednavigation">
+          <div ref={containerRef} className="relative flex w-full items-center">
+            {rect ? (
+              <LiquidGlass
+                aria-hidden
+                shadow={false}
+                bezel={14}
+                tint="var(--glass-highlight)"
+                className={`pointer-events-none absolute rounded-full transition-[left,width] duration-500 ease-[cubic-bezier(0.34,1.3,0.64,1)] ${
+                  darkMode
+                    ? "ring-1 ring-white/25"
+                    : "ring-1 ring-[#0027eb]/[0.1]"
+                }`}
+                style={{
+                  left: rect.left,
+                  top: rect.top,
+                  width: rect.width,
+                  height: rect.height,
+                  boxShadow: darkMode
+                    ? "var(--glass-rim), 0 4px 14px -2px rgba(0, 0, 0, 0.38)"
+                    : "var(--glass-rim), 0 3px 10px -2px rgba(0, 39, 235, 0.14), 0 1px 3px rgba(15, 23, 42, 0.08)",
+                }}
+              />
+            ) : null}
+
+            {items.map((item) => {
+              const active = currentTab === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  data-no-glass="true"
+                  aria-label={item.label}
+                  aria-current={active ? "page" : undefined}
+                  onClick={() => onSelect(item.id)}
+                  className={`relative z-10 flex h-11 flex-1 items-center justify-center rounded-full transition-[color,transform] duration-200 active:scale-90 ${
+                    active
+                      ? darkMode
+                        ? "text-white"
+                        : "text-[#0027eb]"
+                      : darkMode
+                        ? "text-white/75 hover:text-white"
+                        : "text-(--glass-foreground) hover:text-[#0F172A]"
+                  }`}
+                >
+                  {item.renderIcon(active)}
+                </button>
+              );
+            })}
+          </div>
+        </nav>
+      </LiquidGlass>
     </div>
   );
 }

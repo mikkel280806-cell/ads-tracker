@@ -9,6 +9,7 @@ import {
   ChevronRight,
   CornerDownRight,
   Eye,
+  FastForward,
   Heart,
   Info,
   Pause,
@@ -23,7 +24,7 @@ import type { AdRankingMeta } from "@/lib/ad-ranking";
 import { isConstrainedNetwork, preloadReelsWindow } from "@/lib/media-preloader";
 import {
   buildReelsFeed,
-  isReelEligibleAd,
+  isAdAllowedInReelsTab,
   loadTasteProfile,
   recordReelsInteraction,
   rerankUpcomingReels,
@@ -32,6 +33,7 @@ import {
   type ReelsTasteProfile,
 } from "@/lib/reels-algorithm";
 import type { Ad, Board, Brand } from "@/lib/types";
+import { detectSeasonalSale } from "@/lib/seasonal-sales";
 import { flattenFoldersForPicker } from "@/lib/folder-tree";
 import { getActiveDays, isVideoMediaUrl } from "@/lib/url-parser";
 import { AiAnalysisPanel } from "./AiAnalysisPanel";
@@ -152,6 +154,7 @@ const ReelSlide = React.memo(function ReelSlide({
   const [isTallMedia, setIsTallMedia] = useState(ad.aspect_ratio === "9:16");
   const [heartBurst, setHeartBurst] = useState(false);
   const [logoFailed, setLogoFailed] = useState(false);
+  const [isFastForwarding, setIsFastForwarding] = useState(false);
 
   const resolvedLogoUrl = (brand?.logo_url || ad.brand_logo_url || "").trim();
   const canShowLogo =
@@ -167,6 +170,26 @@ const ReelSlide = React.memo(function ReelSlide({
   const lastTapAtRef = useRef(0);
   const singleTapTimerRef = useRef<number | null>(null);
   const heartBurstTimerRef = useRef<number | null>(null);
+  const hold2xTimerRef = useRef<number | null>(null);
+  const pointerStartRef = useRef<{ x: number; y: number } | null>(null);
+  const suppressNextClickUntilRef = useRef<number>(0);
+
+  const stopFastForward = useCallback(() => {
+    if (hold2xTimerRef.current !== null) {
+      window.clearTimeout(hold2xTimerRef.current);
+      hold2xTimerRef.current = null;
+    }
+    pointerStartRef.current = null;
+    const vid = videoRef.current;
+    if (vid && vid.playbackRate !== 1) {
+      try {
+        vid.playbackRate = 1;
+      } catch {
+        // ignore rate errors
+      }
+    }
+    setIsFastForwarding(false);
+  }, []);
 
   const carousel =
     Array.isArray(ad.carousel_cards) && ad.carousel_cards.length >= 2
@@ -212,6 +235,18 @@ const ReelSlide = React.memo(function ReelSlide({
     if (!vid || !isVideo || !shouldMountVideo) return;
 
     if (!isActive) {
+      if (hold2xTimerRef.current !== null) {
+        window.clearTimeout(hold2xTimerRef.current);
+        hold2xTimerRef.current = null;
+      }
+      pointerStartRef.current = null;
+      if (vid.playbackRate !== 1) {
+        try {
+          vid.playbackRate = 1;
+        } catch {
+          // ignore rate errors
+        }
+      }
       if (vid.dataset.audioUnlocked !== "priming") {
         vid.muted = true;
         vid.pause();
@@ -222,6 +257,18 @@ const ReelSlide = React.memo(function ReelSlide({
     vid.muted = isMuted;
 
     if (isPaused || isPausedByOverlay) {
+      if (hold2xTimerRef.current !== null) {
+        window.clearTimeout(hold2xTimerRef.current);
+        hold2xTimerRef.current = null;
+      }
+      pointerStartRef.current = null;
+      if (vid.playbackRate !== 1) {
+        try {
+          vid.playbackRate = 1;
+        } catch {
+          // ignore rate errors
+        }
+      }
       vid.pause();
       return;
     }
@@ -316,10 +363,16 @@ const ReelSlide = React.memo(function ReelSlide({
       if (heartBurstTimerRef.current) {
         window.clearTimeout(heartBurstTimerRef.current);
       }
+      if (hold2xTimerRef.current !== null) {
+        window.clearTimeout(hold2xTimerRef.current);
+      }
     };
   }, []);
 
   const handleStageTap = () => {
+    if (Date.now() < suppressNextClickUntilRef.current) {
+      return;
+    }
     const now = Date.now();
     if (now - lastTapAtRef.current < 270) {
       if (singleTapTimerRef.current) {
@@ -389,12 +442,7 @@ const ReelSlide = React.memo(function ReelSlide({
     ad.hook_category ||
     brand?.category ||
     (isVideo ? "Video creative" : carousel ? "Carousel" : "Static ad");
-
-  const copyLine =
-    (ad.extracted_hook || "").trim() ||
-    (ad.headline || "").trim() ||
-    (ad.primary_text || "").trim() ||
-    ad.brand_name;
+  const seasonalSale = detectSeasonalSale(ad);
 
   const isSaved = ad.board_ids.length > 0;
   const brandHandle = ad.brand_handle?.startsWith("@")
@@ -411,7 +459,62 @@ const ReelSlide = React.memo(function ReelSlide({
       {/* Interactive Media Canvas */}
       <div
         onClick={handleStageTap}
-        className="relative flex h-full w-full cursor-pointer items-center justify-center bg-black"
+        onContextMenu={(e) => e.preventDefault()}
+        onPointerDown={(e) => {
+          if (!isActive || !isVideo || isPaused || isPausedByOverlay) return;
+          const rect = e.currentTarget.getBoundingClientRect();
+          if (e.clientX < rect.left + rect.width * 0.65) return;
+          pointerStartRef.current = { x: e.clientX, y: e.clientY };
+          if (hold2xTimerRef.current !== null) {
+            window.clearTimeout(hold2xTimerRef.current);
+          }
+          hold2xTimerRef.current = window.setTimeout(() => {
+            hold2xTimerRef.current = null;
+            if (singleTapTimerRef.current) {
+              window.clearTimeout(singleTapTimerRef.current);
+              singleTapTimerRef.current = null;
+            }
+            const vid = videoRef.current;
+            if (vid) {
+              try {
+                vid.playbackRate = 2;
+              } catch {
+                // ignore rate error
+              }
+            }
+            suppressNextClickUntilRef.current = Date.now() + 10_000;
+            setIsFastForwarding(true);
+          }, 220);
+        }}
+        onPointerMove={(e) => {
+          if (!pointerStartRef.current || hold2xTimerRef.current === null) return;
+          const dx = Math.abs(e.clientX - pointerStartRef.current.x);
+          const dy = Math.abs(e.clientY - pointerStartRef.current.y);
+          if (dx > 14 || dy > 14) {
+            window.clearTimeout(hold2xTimerRef.current);
+            hold2xTimerRef.current = null;
+            pointerStartRef.current = null;
+          }
+        }}
+        onPointerUp={() => {
+          if (isFastForwarding) {
+            suppressNextClickUntilRef.current = Date.now() + 260;
+          }
+          stopFastForward();
+        }}
+        onPointerCancel={() => {
+          if (isFastForwarding) {
+            suppressNextClickUntilRef.current = Date.now() + 260;
+          }
+          stopFastForward();
+        }}
+        onPointerLeave={() => {
+          if (isFastForwarding) {
+            suppressNextClickUntilRef.current = Date.now() + 260;
+          }
+          stopFastForward();
+        }}
+        className="relative flex h-full w-full cursor-pointer touch-pan-y select-none items-center justify-center bg-black"
       >
         {/* Blurred ambient backdrop for square / landscape ads (active slide only for 60fps scroll) */}
         {isActive && !isTallMedia && posterUrl && posterLoaded && (
@@ -566,6 +669,19 @@ const ReelSlide = React.memo(function ReelSlide({
           </div>
         )}
 
+        {/* 2x Speed Pill Indicator (Instagram Reels hold right side) */}
+        {isActive && isFastForwarding && !isPaused && !isPausedByOverlay && (
+          <div
+            className="pointer-events-none absolute inset-x-0 z-30 flex justify-center"
+            style={{ top: "calc(max(0.75rem, env(safe-area-inset-top)) + 3.5rem)" }}
+          >
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-white/20 bg-black/60 px-3 py-1 text-[12px] font-bold text-white shadow-lg backdrop-blur-md">
+              <FastForward className="h-3.5 w-3.5 fill-white text-white" />
+              <span>2x</span>
+            </span>
+          </div>
+        )}
+
         {/* Double-Tap Heart Burst */}
         {heartBurst && (
           <div className="pointer-events-none absolute inset-0 z-30 flex items-center justify-center">
@@ -615,7 +731,7 @@ const ReelSlide = React.memo(function ReelSlide({
       )}
 
       {/* Right Vertical Action Stack — Instagram Reels style (Like, Save, DM, Details, Brand Avatar) */}
-      <div className="absolute right-3 bottom-[calc(max(0.75rem,env(safe-area-inset-bottom,0px))+86px)] z-20 flex flex-col items-center gap-4 lg:bottom-8 lg:right-3.5 lg:gap-5">
+      <div className="absolute right-3 bottom-[calc(max(1.375rem,env(safe-area-inset-bottom,0px)+10px)+72px)] z-20 flex flex-col items-center gap-3.5 lg:bottom-8 lg:right-3.5 lg:gap-5">
         {/* Like */}
         <button
           type="button"
@@ -722,18 +838,37 @@ const ReelSlide = React.memo(function ReelSlide({
         </button>
       </div>
 
-      {/* Bottom-Left Metadata Overlay — Instagram Reels Layout + "Why this ad worked" AI Pill */}
-      <div className="pointer-events-none absolute inset-x-0 bottom-0 z-10 bg-gradient-to-t from-black/88 via-black/42 to-transparent pb-[calc(max(0.75rem,env(safe-area-inset-bottom,0px))+82px)] pt-32 lg:pb-7">
+      {/* Bottom-Left Metadata Overlay — Compact Instagram Reels Layout + "Why this ad worked" on Top */}
+      <div className="pointer-events-none absolute inset-x-0 bottom-0 z-10 bg-gradient-to-t from-black/82 via-black/32 to-transparent pb-[calc(max(1.375rem,env(safe-area-inset-bottom,0px)+10px)+70px)] pt-20 lg:pb-6">
         <div className="pl-4 pr-[4.5rem]">
-          {/* Brand Row (Avatar + Name + Handle + Compact Se shop pill) */}
-          <div className="pointer-events-auto flex items-center gap-2.5">
+          {/* Why this ad worked — Compact Glass Pill on Top Above Brand Name */}
+          <button
+            type="button"
+            data-no-glass="true"
+            onClick={(e) => {
+              e.stopPropagation();
+              onOpenAiSheet(ad);
+            }}
+            className="pointer-events-auto mb-2 inline-flex max-w-full items-center gap-2 rounded-full border border-white/15 bg-white/[0.15] px-3 py-1.5 text-left backdrop-blur-xl transition-transform active:scale-[0.98]"
+          >
+            <Sparkles className="h-3.5 w-3.5 shrink-0 text-[#93ADFF]" />
+            <span className="truncate text-[12.5px] font-semibold text-white">
+              Why this ad worked
+            </span>
+            <span className="flex h-4.5 w-4.5 shrink-0 items-center justify-center rounded-full bg-white/15 text-white">
+              <ChevronRight className="h-3 w-3" />
+            </span>
+          </button>
+
+          {/* Brand Row (Avatar + Name + Handle) */}
+          <div className="pointer-events-auto flex items-center gap-2">
             <button
               type="button"
               data-no-glass="true"
               onClick={() => onOpenBrand(ad.brand_id)}
               className="flex min-w-0 items-center gap-2 text-left"
             >
-              <span className="flex h-8 w-8 shrink-0 items-center justify-center overflow-hidden rounded-full border border-white/35 bg-white shadow-sm">
+              <span className="flex h-7 w-7 shrink-0 items-center justify-center overflow-hidden rounded-full border border-white/35 bg-white shadow-sm">
                 {canShowLogo ? (
                   /* eslint-disable-next-line @next/next/no-img-element */
                   <img
@@ -752,73 +887,34 @@ const ReelSlide = React.memo(function ReelSlide({
                 )}
               </span>
               <span className="min-w-0">
-                <span className="block truncate font-display text-[14.5px] font-bold leading-tight text-white drop-shadow">
+                <span className="block truncate font-display text-[14px] font-bold leading-tight text-white drop-shadow">
                   {ad.brand_name}
                 </span>
-                <span className="block truncate text-[11.5px] font-medium text-white/70 drop-shadow">
+                <span className="block truncate text-[11px] font-medium text-white/70 drop-shadow">
                   {brandHandle}
                 </span>
               </span>
             </button>
-
-            <button
-              type="button"
-              data-no-glass="true"
-              onClick={() => onOpenBrand(ad.brand_id)}
-              className="shrink-0 rounded-lg border border-white/35 bg-white/[0.1] px-2.5 py-1 text-[11.5px] font-semibold text-white backdrop-blur-md transition-colors hover:bg-white/[0.18] active:scale-95"
-            >
-              Se shop
-            </button>
           </div>
 
-          <button
-            type="button"
-            data-no-glass="true"
-            onClick={() => onOpenAd(ad)}
-            className="pointer-events-auto mt-2 block text-left"
-          >
-            <p className="line-clamp-2 text-[13.5px] leading-[1.35] text-white/95 drop-shadow">
-              {copyLine}
-            </p>
-          </button>
-
-          <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
-            <span className="inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-black/55 px-2.5 py-1 text-[11.5px] font-medium text-white/95 backdrop-blur-md">
+          <div className="mt-1.5 flex items-center gap-1.5 overflow-hidden">
+            <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-white/15 bg-black/55 px-2 py-0.5 text-[11px] font-medium text-white/95 backdrop-blur-md">
               <Eye className="h-3 w-3 shrink-0 text-white" />
               <span>
                 {formattedImpressions} · {activeDays}d
               </span>
             </span>
 
-            <span className="inline-flex max-w-[175px] items-center truncate rounded-full border border-white/15 bg-black/55 px-2.5 py-1 text-[11.5px] font-medium text-white/95 backdrop-blur-md">
+            <span className="inline-flex max-w-[155px] items-center truncate rounded-full border border-white/15 bg-black/55 px-2 py-0.5 text-[11px] font-medium text-white/95 backdrop-blur-md">
               {categoryTag}
             </span>
 
-            {typeof ad.duplicated_count === "number" && ad.duplicated_count >= 2 && (
-              <span className="inline-flex items-center rounded-full border border-white/15 bg-black/55 px-2.5 py-1 text-[11.5px] font-semibold text-white/95 backdrop-blur-md">
-                {ad.duplicated_count}x
+            {seasonalSale && (
+              <span className="inline-flex shrink-0 items-center rounded-full border border-[#FDE68A]/45 bg-[#FEF3C7]/20 px-2 py-0.5 text-[11px] font-semibold text-[#FDE68A] backdrop-blur-md">
+                {seasonalSale}
               </span>
             )}
           </div>
-
-          {/* Why this ad worked — Slide-up AI Analysis Trigger Pill */}
-          <button
-            type="button"
-            data-no-glass="true"
-            onClick={(e) => {
-              e.stopPropagation();
-              onOpenAiSheet(ad);
-            }}
-            className="pointer-events-auto mt-2.5 flex w-full items-center justify-between gap-2 rounded-full border border-white/15 bg-white/[0.14] px-3.5 py-2 text-left backdrop-blur-xl transition-transform active:scale-[0.98]"
-          >
-            <span className="flex items-center gap-2 text-[13px] font-semibold text-white">
-              <Sparkles className="h-3.5 w-3.5 shrink-0 text-[#93ADFF]" />
-              <span>Why this ad worked</span>
-            </span>
-            <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-white/15 text-white">
-              <ChevronRight className="h-3.5 w-3.5" />
-            </span>
-          </button>
         </div>
       </div>
 
@@ -842,7 +938,7 @@ const ReelSlide = React.memo(function ReelSlide({
           onPointerCancel={() => {
             isScrubbingRef.current = false;
           }}
-          className="absolute inset-x-3 bottom-[calc(max(0.75rem,env(safe-area-inset-bottom,0px))+64px)] z-20 cursor-pointer py-2 lg:inset-x-0 lg:bottom-2"
+          className="absolute inset-x-3 bottom-[calc(max(1.375rem,env(safe-area-inset-bottom,0px)+10px)+56px)] z-20 cursor-pointer py-2 lg:inset-x-0 lg:bottom-2"
         >
           <div className="h-[3px] w-full overflow-hidden rounded-full bg-white/25 lg:rounded-none">
             {isActive && isBuffering && !isPaused ? (
@@ -889,7 +985,6 @@ export function AdReelsView({
   const [dmShareAdId, setDmShareAdId] = useState<string | null>(null);
   const [newFolderName, setNewFolderName] = useState("");
 
-  const sessionSeedRef = useRef<number>(42);
   const sessionSeenIdsRef = useRef<Set<string>>(new Set());
   const swipesSinceRerankRef = useRef(0);
   const rerankTimerRef = useRef<number | null>(null);
@@ -906,7 +1001,8 @@ export function AdReelsView({
 
   const adsById = useMemo(() => new Map(ads.map((a) => [a.id, a])), [ads]);
 
-  const [{ initialProfile, initialIds }] = useState(() => {
+  const [{ initialProfile, initialIds, initialSeed }] = useState(() => {
+    const seed = Math.floor(Math.random() * 1_000_000) + 1;
     const profile = loadTasteProfile(ads, brands);
     const ids = buildReelsFeed({
       tab: "for-you",
@@ -914,11 +1010,12 @@ export function AdReelsView({
       brands,
       rankIndex,
       profile,
-      sessionSeed: 42,
+      sessionSeed: seed,
     }).map((a) => a.id);
-    return { initialProfile: profile, initialIds: ids };
+    return { initialProfile: profile, initialIds: ids, initialSeed: seed };
   });
 
+  const sessionSeedRef = useRef<number>(initialSeed);
   const [tasteProfile, setTasteProfile] = useState<ReelsTasteProfile>(initialProfile);
   const tasteProfileRef = useRef<ReelsTasteProfile>(initialProfile);
 
@@ -937,13 +1034,13 @@ export function AdReelsView({
       }
     }
     for (const ad of ads) {
-      if (!seen.has(ad.id) && isReelEligibleAd(ad)) {
+      if (!seen.has(ad.id) && isAdAllowedInReelsTab(ad, activeTab)) {
         seen.add(ad.id);
         resolved.push(ad);
       }
     }
     return resolved;
-  }, [feedOrderIds, adsById, ads]);
+  }, [feedOrderIds, adsById, ads, activeTab]);
 
   const feedAdsRef = useRef<Ad[]>(feedAds);
 

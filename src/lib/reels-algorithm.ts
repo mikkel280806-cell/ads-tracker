@@ -1,4 +1,5 @@
 import type { AdRankingMeta } from "./ad-ranking";
+import { detectSeasonalSale, getSeasonalRelevance } from "./seasonal-sales";
 import type { Ad, Brand } from "./types";
 import { getActiveDays, isVideoMediaUrl } from "./url-parser";
 
@@ -94,7 +95,10 @@ function pruneSeenAt(
 
 function getAdStyleKeys(ad: Ad, brand?: Brand): string[] {
   const keys = [
+    ad.ai_analysis?.creative_format,
     ad.ai_analysis?.content_style,
+    ad.ai_analysis?.funnel_stage,
+    ad.ai_analysis?.awareness_level,
     ad.hook_category,
     ad.ai_angle,
     ad.ai_format,
@@ -276,13 +280,38 @@ export function recordReelsInteraction(
 }
 
 export function isReelEligibleAd(ad: Ad): boolean {
-  if (ad.media_type === "image") return false;
+  if (ad.media_type !== "video") return false;
+  if (ad.display_format === "IMAGE" || ad.display_format === "CAROUSEL") {
+    return false;
+  }
+  const cf = ad.ai_analysis?.creative_format;
+  if (cf === "Static Image" || cf === "Carousel") {
+    return false;
+  }
+  if (
+    !ad.ai_transcript &&
+    /\b(static|still image|poster|flyer)\b/i.test(ad.ai_analysis?.content_style || "")
+  ) {
+    return false;
+  }
   const hasCarousel =
     Array.isArray(ad.carousel_cards) && ad.carousel_cards.length >= 2;
   if (hasCarousel) {
     return ad.carousel_cards!.every((c) => isVideoMediaUrl(c.media_url));
   }
   return isVideoMediaUrl(ad.media_url);
+}
+
+export function isAdAllowedInReelsTab(
+  ad: Ad,
+  tab: ReelsTab,
+  now: Date = new Date()
+): boolean {
+  if (!isReelEligibleAd(ad)) return false;
+  if (tab === "for-you") {
+    return getSeasonalRelevance(detectSeasonalSale(ad), now) !== "out_of_season";
+  }
+  return true;
 }
 
 function getReelsFormatFitBonus(ad: Ad): number {
@@ -307,19 +336,34 @@ function scoreForYouAd(
   meta: AdRankingMeta | undefined,
   profile: ReelsTasteProfile,
   sessionSeed: number,
-  sessionSeenIds?: Set<string>
+  sessionSeenIds?: Set<string>,
+  now: Date = new Date()
 ): number {
   const winnerScore = meta?.winnerScore ?? 45;
   const dailyImpressions = meta?.dailyImpressions ?? 1500;
-  const activeDays = Math.max(1, getActiveDays(ad.started_running_at));
+  const parsedStart = Date.parse(ad.started_running_at || ad.created_at || "");
+  const activeDays = Number.isFinite(parsedStart)
+    ? Math.max(1, Math.floor((now.getTime() - parsedStart) / 86_400_000))
+    : Math.max(1, getActiveDays(ad.started_running_at, now.getTime()));
   const dco = isDcoAd(ad);
+  const hasTranscript = (ad.ai_transcript || "").trim().length > 20;
+  const hasStrongHook = Boolean(
+    (ad.ai_analysis?.visual_hook || "").trim() || (ad.extracted_hook || "").trim()
+  );
+  const isBareOfferAd =
+    ad.ai_analysis?.creative_format === "Offer Ad" && !hasTranscript;
+  const offerAffinity = profile.styles["offer ad"] ?? 0;
+  const seasonalRelevance = getSeasonalRelevance(detectSeasonalSale(ad), now);
 
-  // 1. Base Quality (0 - 42 range)
+  // 1. Base Quality & Creative Craft
   const qualityScore =
     winnerScore * 0.28 +
     Math.min(14, Math.log10(dailyImpressions + 10) * 3.2) +
-    getReelsFormatFitBonus(ad) -
-    (dco ? 16 : 0);
+    getReelsFormatFitBonus(ad) +
+    (hasTranscript ? 6 : 0) +
+    (hasStrongHook ? 3 : 0) -
+    (dco ? 24 : 0) -
+    (isBareOfferAd && offerAffinity <= 0 ? 7 : 0);
 
   // 2. Personal Affinity (-18 to +38 range)
   const brandWeight = profile.brands[ad.brand_id] ?? 0;
@@ -341,15 +385,28 @@ function scoreForYouAd(
     Math.tanh(marketWeight / 6) * 4 +
     Math.tanh(formatWeight / 6) * 4;
 
-  // 3. Freshness & Seen Fatigue
-  const freshnessBonus = activeDays <= 21 ? 6 : 0;
+  // 3. Calendar Freshness & Seasonal Relevance
+  let freshnessBonus = 0;
+  if (activeDays <= 14) freshnessBonus = 10;
+  else if (activeDays <= 45) freshnessBonus = 6;
+  else if (activeDays <= 180 && winnerScore >= 65) freshnessBonus = 4;
+  else if (activeDays > 180 && winnerScore < 55) freshnessBonus = -8;
+
+  const seasonalScore =
+    seasonalRelevance === "out_of_season"
+      ? -85
+      : seasonalRelevance === "in_season"
+        ? 10
+        : 0;
+
+  // 4. Seen Fatigue
   let seenPenalty = 0;
   if (sessionSeenIds?.has(ad.id)) {
     seenPenalty -= 45;
   } else {
     const lastSeen = profile.seenAt[ad.id];
     if (lastSeen) {
-      const hoursSinceSeen = (Date.now() - lastSeen) / (1000 * 60 * 60);
+      const hoursSinceSeen = (now.getTime() - lastSeen) / (1000 * 60 * 60);
       if (hoursSinceSeen < 24) {
         seenPenalty -= 20;
       } else if (hoursSinceSeen < 24 * 7) {
@@ -359,7 +416,7 @@ function scoreForYouAd(
     }
   }
 
-  // 4. Epsilon-Greedy Exploration (~20% of discovery slots showcase unseen quality winners)
+  // 5. Epsilon-Greedy Exploration (~20% of discovery slots showcase unseen quality winners)
   const unseenBrandOrCategory =
     Math.abs(brandWeight) < 0.25 && Math.abs(categoryWeight) < 0.25;
   const exploreBoost =
@@ -368,20 +425,33 @@ function scoreForYouAd(
       : 0;
 
   return (
-    qualityScore + affinityScore + freshnessBonus + exploreBoost + seenPenalty
+    qualityScore +
+    affinityScore +
+    freshnessBonus +
+    seasonalScore +
+    exploreBoost +
+    seenPenalty
   );
 }
 
 function scoreTrendingAd(
   ad: Ad,
   meta: AdRankingMeta | undefined,
-  sessionSeenIds?: Set<string>
+  sessionSeenIds?: Set<string>,
+  now: Date = new Date()
 ): number {
   const dailyImpressions = meta?.dailyImpressions ?? 1200;
   const totalImpressions = meta?.impressions ?? 1500;
   const dups = Math.max(1, ad.duplicated_count || 1);
-  const activeDays = Math.max(1, getActiveDays(ad.started_running_at));
+  const activeDays = Math.max(1, getActiveDays(ad.started_running_at, now.getTime()));
   const dco = isDcoAd(ad);
+  const seasonalRelevance = getSeasonalRelevance(detectSeasonalSale(ad), now);
+  const seasonalScore =
+    seasonalRelevance === "out_of_season"
+      ? -42
+      : seasonalRelevance === "in_season"
+        ? 6
+        : 0;
 
   const dailyVelocity = Math.log10(dailyImpressions + 10) * 24;
   const duplicationVelocity = Math.log1p(Math.max(0, dups - 1)) * 20;
@@ -411,7 +481,8 @@ function scoreTrendingAd(
     duplicationVelocity +
     breakoutGravity +
     tierBonus +
-    formatBonus -
+    formatBonus +
+    seasonalScore -
     (dco ? 18 : 0) +
     seenPenalty
   );
@@ -419,15 +490,21 @@ function scoreTrendingAd(
 
 function getNewSortKey(
   ad: Ad,
-  meta: AdRankingMeta | undefined
+  meta: AdRankingMeta | undefined,
+  now: Date = new Date()
 ): number {
   const parsedStart = Date.parse(ad.started_running_at || ad.created_at || "");
   const ts = Number.isFinite(parsedStart) ? parsedStart : 0;
-  const hoursOld = Math.max(0, (Date.now() - ts) / (1000 * 60 * 60));
+  const hoursOld = Math.max(0, (now.getTime() - ts) / (1000 * 60 * 60));
   const isVideo = getAdFormatKey(ad) === "video";
   const dco = isDcoAd(ad);
+  const seasonalRelevance = getSeasonalRelevance(detectSeasonalSale(ad), now);
+  const outOfSeasonPenalty = seasonalRelevance === "out_of_season" ? -18 : 0;
   const qualityTieBreak =
-    (meta?.winnerScore ?? 40) * 0.12 + (isVideo ? 6 : 0) - (dco ? 12 : 0);
+    (meta?.winnerScore ?? 40) * 0.12 +
+    (isVideo ? 6 : 0) -
+    (dco ? 12 : 0) +
+    outOfSeasonPenalty;
 
   // Higher score = newer, with smooth sub-day quality tie-breaking
   return -hoursOld + qualityTieBreak;
@@ -437,6 +514,7 @@ interface DiversityCandidate {
   ad: Ad;
   baseScore: number;
   category: string;
+  creativeFormat: string;
   format: "video" | "carousel" | "image";
 }
 
@@ -447,6 +525,7 @@ function greedyDiversitySelect(
     sameBrandPenalty: number;
     brandDepthPenalty: number;
     categoryPenalty: number;
+    creativeFormatPenalty?: number;
     consecutiveImagePenalty: number;
   },
   precedingTail: Ad[] = []
@@ -462,6 +541,7 @@ function greedyDiversitySelect(
   const brandTotalCount = new Map<string, number>();
   const recentBrands: string[] = [];
   const recentCategories: string[] = [];
+  const recentCreativeFormats: string[] = [];
   let prevFormat: string | null = null;
 
   for (const prevAd of precedingTail.slice(-options.brandWindow)) {
@@ -470,6 +550,11 @@ function greedyDiversitySelect(
       prevAd.brand_id,
       (brandTotalCount.get(prevAd.brand_id) ?? 0) + 1
     );
+    const cf = (prevAd.ai_analysis?.creative_format || "").trim().toLowerCase();
+    if (cf) {
+      recentCreativeFormats.push(cf);
+      if (recentCreativeFormats.length > 2) recentCreativeFormats.shift();
+    }
     prevFormat = getAdFormatKey(prevAd);
   }
 
@@ -491,6 +576,14 @@ function greedyDiversitySelect(
 
       if (cand.category && recentCategories.includes(cand.category)) {
         penalty += options.categoryPenalty;
+      }
+
+      if (
+        options.creativeFormatPenalty &&
+        cand.creativeFormat &&
+        recentCreativeFormats.includes(cand.creativeFormat)
+      ) {
+        penalty += options.creativeFormatPenalty;
       }
 
       if (prevFormat === "image" && cand.format === "image") {
@@ -522,6 +615,12 @@ function greedyDiversitySelect(
         recentCategories.shift();
       }
     }
+    if (chosen.creativeFormat) {
+      recentCreativeFormats.push(chosen.creativeFormat);
+      if (recentCreativeFormats.length > 2) {
+        recentCreativeFormats.shift();
+      }
+    }
     prevFormat = chosen.format;
   }
 
@@ -536,6 +635,7 @@ export interface BuildReelsFeedParams {
   profile: ReelsTasteProfile;
   sessionSeed: number;
   sessionSeenIds?: Set<string>;
+  now?: Date;
 }
 
 export function buildReelsFeed({
@@ -546,12 +646,18 @@ export function buildReelsFeed({
   profile,
   sessionSeed,
   sessionSeenIds,
+  now = new Date(),
 }: BuildReelsFeedParams): Ad[] {
   const eligible = ads.filter(isReelEligibleAd);
   const brandById = new Map(brands.map((b) => [b.id, b]));
 
   if (tab === "for-you") {
-    const scored: DiversityCandidate[] = eligible
+    const seasonalFiltered = eligible.filter((ad) =>
+      isAdAllowedInReelsTab(ad, "for-you", now)
+    );
+    const pool = seasonalFiltered.length >= 10 ? seasonalFiltered : eligible;
+
+    const scored: DiversityCandidate[] = pool
       .map((ad) => {
         const brand = brandById.get(ad.brand_id);
         return {
@@ -562,19 +668,22 @@ export function buildReelsFeed({
             rankIndex.get(ad.id),
             profile,
             sessionSeed,
-            sessionSeenIds
+            sessionSeenIds,
+            now
           ),
           category: brand?.category?.trim().toLowerCase() || "",
+          creativeFormat: (ad.ai_analysis?.creative_format || "").trim().toLowerCase(),
           format: getAdFormatKey(ad),
         };
       })
       .sort((a, b) => b.baseScore - a.baseScore);
 
     return greedyDiversitySelect(scored, {
-      brandWindow: 4,
-      sameBrandPenalty: 48,
-      brandDepthPenalty: 14,
+      brandWindow: 5,
+      sameBrandPenalty: 56,
+      brandDepthPenalty: 16,
       categoryPenalty: 12,
+      creativeFormatPenalty: 8,
       consecutiveImagePenalty: 14,
     });
   }
@@ -588,9 +697,11 @@ export function buildReelsFeed({
           baseScore: scoreTrendingAd(
             ad,
             rankIndex.get(ad.id),
-            sessionSeenIds
+            sessionSeenIds,
+            now
           ),
           category: brand?.category?.trim().toLowerCase() || "",
+          creativeFormat: (ad.ai_analysis?.creative_format || "").trim().toLowerCase(),
           format: getAdFormatKey(ad),
         };
       })
@@ -611,8 +722,9 @@ export function buildReelsFeed({
       const brand = brandById.get(ad.brand_id);
       return {
         ad,
-        baseScore: getNewSortKey(ad, rankIndex.get(ad.id)),
+        baseScore: getNewSortKey(ad, rankIndex.get(ad.id), now),
         category: brand?.category?.trim().toLowerCase() || "",
+        creativeFormat: (ad.ai_analysis?.creative_format || "").trim().toLowerCase(),
         format: getAdFormatKey(ad),
       };
     })
@@ -636,6 +748,7 @@ export interface RerankUpcomingReelsParams {
   profile: ReelsTasteProfile;
   sessionSeed: number;
   sessionSeenIds?: Set<string>;
+  now?: Date;
 }
 
 export function rerankUpcomingReels({
@@ -647,13 +760,18 @@ export function rerankUpcomingReels({
   profile,
   sessionSeed,
   sessionSeenIds,
+  now = new Date(),
 }: RerankUpcomingReelsParams): Ad[] {
   if (tab !== "for-you") return currentFeed;
   const freezeUntil = Math.min(currentFeed.length, currentIndex + 3);
   if (freezeUntil >= currentFeed.length) return currentFeed;
 
   const frozenPrefix = currentFeed.slice(0, freezeUntil);
-  const upcoming = currentFeed.slice(freezeUntil);
+  const rawUpcoming = currentFeed.slice(freezeUntil);
+  const seasonalUpcoming = rawUpcoming.filter((ad) =>
+    isAdAllowedInReelsTab(ad, tab, now)
+  );
+  const upcoming = seasonalUpcoming.length >= 10 ? seasonalUpcoming : rawUpcoming;
   const rerankWindow = upcoming.slice(0, 300);
   const untouchedTail = upcoming.slice(300);
   const brandById = new Map(brands.map((b) => [b.id, b]));
@@ -669,9 +787,11 @@ export function rerankUpcomingReels({
           rankIndex.get(ad.id),
           profile,
           sessionSeed,
-          sessionSeenIds
+          sessionSeenIds,
+          now
         ),
         category: brand?.category?.trim().toLowerCase() || "",
+        creativeFormat: (ad.ai_analysis?.creative_format || "").trim().toLowerCase(),
         format: getAdFormatKey(ad),
       };
     })
@@ -680,10 +800,11 @@ export function rerankUpcomingReels({
   const rerankedSuffix = greedyDiversitySelect(
     scoredUpcoming,
     {
-      brandWindow: 4,
-      sameBrandPenalty: 48,
-      brandDepthPenalty: 14,
+      brandWindow: 5,
+      sameBrandPenalty: 56,
+      brandDepthPenalty: 16,
       categoryPenalty: 12,
+      creativeFormatPenalty: 8,
       consecutiveImagePenalty: 14,
     },
     frozenPrefix

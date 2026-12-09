@@ -38,6 +38,7 @@ import type { Ad, Board, Brand, ConnectorStatus, MarketCode } from "@/lib/types"
 import { SEED_ADS, SEED_BRANDS } from "@/lib/seed-data";
 import { dedupeAds, getActiveDays } from "@/lib/url-parser";
 import { buildAdRankIndex, sortAdsForExplore } from "@/lib/ad-ranking";
+import { detectSeasonalSale, SEASONAL_SALE_TAGS } from "@/lib/seasonal-sales";
 import { isReelEligibleAd } from "@/lib/reels-algorithm";
 import {
   canMoveFolder,
@@ -173,6 +174,7 @@ export function AdVaultApp({ initialStatus }: AdVaultAppProps) {
   const [creativeFormatFilter, setCreativeFormatFilter] = useState<string>("all");
   const [funnelFilter, setFunnelFilter] = useState<"all" | "TOF" | "MOF" | "BOF">("all");
   const [awarenessFilter, setAwarenessFilter] = useState<string>("all");
+  const [seasonalSaleFilter, setSeasonalSaleFilter] = useState<string>("all");
   const [platformFilter, setPlatformFilter] = useState<string>("all");
   const [countryFilter, setCountryFilter] = useState<string>("all");
   const [genderFilter, setGenderFilter] = useState<GenderFilter>("all");
@@ -1076,6 +1078,11 @@ export function AdVaultApp({ initialStatus }: AdVaultAppProps) {
         const aw = (ad.ai_analysis?.awareness_level || "").toLowerCase();
         if (aw !== awarenessFilter.toLowerCase()) return false;
       }
+      if (seasonalSaleFilter !== "all") {
+        const saleTag = detectSeasonalSale(ad);
+        if (seasonalSaleFilter === "any" && !saleTag) return false;
+        if (seasonalSaleFilter !== "any" && saleTag !== seasonalSaleFilter) return false;
+      }
       if (timeFilter !== "all") {
         const days = getActiveDays(ad.started_running_at);
         if (timeFilter === "7d" && days > 7) return false;
@@ -1137,6 +1144,7 @@ export function AdVaultApp({ initialStatus }: AdVaultAppProps) {
           ai?.content_style,
           ai?.funnel_stage,
           ai?.awareness_level,
+          detectSeasonalSale(ad, ai),
           ai?.scene_description,
           ai?.semantic_summary,
           ai?.visual_hook,
@@ -1159,6 +1167,7 @@ export function AdVaultApp({ initialStatus }: AdVaultAppProps) {
     creativeFormatFilter,
     funnelFilter,
     awarenessFilter,
+    seasonalSaleFilter,
     platformFilter,
     countryFilter,
     genderFilter,
@@ -1225,6 +1234,11 @@ export function AdVaultApp({ initialStatus }: AdVaultAppProps) {
           if (awarenessFilter !== "all") {
             const aw = (ad.ai_analysis?.awareness_level || "").toLowerCase();
             if (aw !== awarenessFilter.toLowerCase()) return false;
+          }
+          if (seasonalSaleFilter !== "all") {
+            const saleTag = detectSeasonalSale(ad);
+            if (seasonalSaleFilter === "any" && !saleTag) return false;
+            if (seasonalSaleFilter !== "any" && saleTag !== seasonalSaleFilter) return false;
           }
           if (timeFilter !== "all") {
             const days = getActiveDays(ad.started_running_at);
@@ -1313,6 +1327,7 @@ export function AdVaultApp({ initialStatus }: AdVaultAppProps) {
     creativeFormatFilter,
     funnelFilter,
     awarenessFilter,
+    seasonalSaleFilter,
     timeFilter,
     platformFilter,
     countryFilter,
@@ -1345,6 +1360,7 @@ export function AdVaultApp({ initialStatus }: AdVaultAppProps) {
     (creativeFormatFilter !== "all" ? 1 : 0) +
     (funnelFilter !== "all" ? 1 : 0) +
     (awarenessFilter !== "all" ? 1 : 0) +
+    (seasonalSaleFilter !== "all" ? 1 : 0) +
     (platformFilter !== "all" ? 1 : 0) +
     (countryFilter !== "all" ? 1 : 0) +
     (genderFilter !== "all" ? 1 : 0) +
@@ -1369,6 +1385,7 @@ export function AdVaultApp({ initialStatus }: AdVaultAppProps) {
     setCreativeFormatFilter("all");
     setFunnelFilter("all");
     setAwarenessFilter("all");
+    setSeasonalSaleFilter("all");
     setPlatformFilter("all");
     setCountryFilter("all");
     setGenderFilter("all");
@@ -2731,6 +2748,36 @@ export function AdVaultApp({ initialStatus }: AdVaultAppProps) {
                           </div>
                         </div>
 
+                        {/* Seasonal Sale Tags */}
+                        <div>
+                          <p className="mb-1.5 text-[10.5px] font-semibold uppercase tracking-wider text-[#64748B]">
+                            Seasonal Sales
+                          </p>
+                          <div className="flex flex-wrap gap-1.5 text-[11.5px] font-medium">
+                            {["all", "any", ...SEASONAL_SALE_TAGS].map((tag) => (
+                              <button
+                                key={tag}
+                                type="button"
+                                onClick={() => {
+                                  setSeasonalSaleFilter(tag);
+                                  setVisibleLimit(48);
+                                }}
+                                className={`rounded-lg border px-2.5 py-1 transition-colors ${
+                                  seasonalSaleFilter === tag
+                                    ? "border-[#0F172A] bg-[#0F172A] text-white"
+                                    : "border-[#E6E9F0] bg-white text-[#475569] hover:bg-[#F8FAFC]"
+                                }`}
+                              >
+                                {tag === "all"
+                                  ? "Alle"
+                                  : tag === "any"
+                                    ? "Alle seasonal sales"
+                                    : tag}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+
                         {/* Scaled Ads Toggle */}
                         <div className="flex items-center justify-between rounded-xl border border-[#ECEFF5] bg-[#FAFBFD] px-3 py-2">
                           <div>
@@ -2769,6 +2816,7 @@ export function AdVaultApp({ initialStatus }: AdVaultAppProps) {
                               setCreativeFormatFilter("all");
                               setFunnelFilter("all");
                               setAwarenessFilter("all");
+                              setSeasonalSaleFilter("all");
                               setPlatformFilter("all");
                               setCountryFilter("all");
                               setGenderFilter("all");

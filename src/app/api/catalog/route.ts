@@ -86,9 +86,11 @@ function toBrandRow(brand: Brand) {
 function toAdRow(ad: Ad) {
   const safeBrandId = isCustomMediaAd(ad) ? CUSTOM_MEDIA_BRAND_ID : ad.brand_id;
   const normalizedMediaType =
-    ad.media_type !== "carousel" && isVideoMediaUrl(ad.media_url)
-      ? "video"
-      : ad.media_type;
+    ad.media_type === "image" || ad.media_type === "carousel"
+      ? ad.media_type
+      : isVideoMediaUrl(ad.media_url)
+        ? "video"
+        : ad.media_type;
   return {
     id: ad.id,
     brand_id: safeBrandId,
