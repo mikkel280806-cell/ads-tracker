@@ -46,7 +46,6 @@ import {
   ActiveFilterChips,
   CountrySelect,
   FeedTabs,
-  FollowBrandButton,
   type AdFeedMode,
   type ExtraFilterChip,
 } from "./AdFilterControls";
@@ -1176,7 +1175,7 @@ export const ShopsTableView = React.memo(function ShopsTableView({
             Følg shops for at se dem her
           </p>
           <p className="mt-1 text-xs text-[#64748B]">
-            Tryk Follow på en shop under All eller Trending.
+            Åbn en shop og tryk Follow ved navnet.
           </p>
         </div>
       )}
@@ -1258,7 +1257,6 @@ export const ShopsTableView = React.memo(function ShopsTableView({
                     </p>
                   </div>
                 </button>
-                <FollowBrandButton brandId={brand.id} size="sm" />
               </div>
 
               {/* Row 2: Clean 2-Column KPI Pills */}
@@ -1503,7 +1501,6 @@ export const ShopsTableView = React.memo(function ShopsTableView({
                       <span className="truncate font-display text-[14.5px] font-bold text-[#0F172A] transition-colors group-hover:text-[#0027eb]">
                         {brand.name}
                       </span>
-                      <FollowBrandButton brandId={brand.id} size="sm" />
                     </div>
 
                     {/* Line 2: Globe + Domain + Shopify Icon */}
