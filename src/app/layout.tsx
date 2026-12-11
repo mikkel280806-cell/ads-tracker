@@ -1,4 +1,5 @@
 import type { Metadata, Viewport } from "next";
+import { MEDIA_ORIGIN } from "@/lib/media-host";
 import { PreloadResources } from "./preload-resources";
 import { Geist } from "next/font/google";
 import { getAppUrl } from "@/lib/site-config";
@@ -48,7 +49,6 @@ export default function RootLayout({
 }: Readonly<{
   children: React.ReactNode;
 }>) {
-  const mediaOrigin = getOrigin(process.env.R2_PUBLIC_URL);
   return (
     <html
       lang="da"
@@ -56,17 +56,9 @@ export default function RootLayout({
       className={geist.variable}
     >
       <body className="h-full overflow-hidden bg-[#F7F8FB] text-[#0F172A] antialiased selection:bg-[#0027eb]/15 selection:text-[#0027eb] lg:bg-[#05060B]">
-        <PreloadResources mediaOrigin={mediaOrigin} />
+        <PreloadResources mediaOrigin={MEDIA_ORIGIN} />
         {children}
       </body>
     </html>
   );
-}
-
-function getOrigin(url?: string): string | null {
-  try {
-    return url ? new URL(url).origin : null;
-  } catch {
-    return null;
-  }
 }
