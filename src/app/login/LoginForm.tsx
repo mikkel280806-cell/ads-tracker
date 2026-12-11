@@ -10,9 +10,7 @@ import {
   Eye,
   EyeOff,
   Loader2,
-  LogIn,
   LogOut,
-  UserPlus,
 } from "lucide-react";
 import { createSupabaseBrowserClient } from "@/lib/supabase/client";
 import {
@@ -25,8 +23,6 @@ import {
   markLoggedInClient,
   markReturningUserClient,
 } from "@/lib/supabase/returning";
-
-type AuthMode = "login" | "signup";
 
 function GoogleColorIcon({ className = "h-4 w-4" }: { className?: string }) {
   return (
@@ -90,9 +86,6 @@ export function LoginForm() {
   const router = useRouter();
   const searchParams = useSearchParams();
 
-  const [mode, setMode] = useState<AuthMode>(() =>
-    searchParams.get("mode") === "signup" ? "signup" : "login"
-  );
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
@@ -158,12 +151,6 @@ export function LoginForm() {
     };
   }, []);
 
-  const switchMode = (nextMode: AuthMode) => {
-    setMode(nextMode);
-    setRuntimeError(null);
-    setInfoMessage(null);
-  };
-
   const handleEmailSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setRuntimeError(null);
@@ -172,10 +159,6 @@ export function LoginForm() {
     const trimmedEmail = email.trim();
     if (!trimmedEmail || !password) {
       setRuntimeError("Indtast både e-mail og adgangskode.");
-      return;
-    }
-    if (mode === "signup" && password.length < 6) {
-      setRuntimeError("Adgangskoden skal være mindst 6 tegn.");
       return;
     }
 
@@ -187,46 +170,18 @@ export function LoginForm() {
 
     setSubmittingEmail(true);
     try {
-      if (mode === "login") {
-        const { error } = await supabase.auth.signInWithPassword({
-          email: trimmedEmail,
-          password,
-        });
-        if (error) {
-          setRuntimeError(error.message);
-          return;
-        }
-        markReturningUserClient();
-        markLoggedInClient();
-        router.push(nextPath);
-        router.refresh();
-      } else {
-        const callbackUrl = new URL("/auth/callback", window.location.origin);
-        if (nextPath && nextPath !== "/") {
-          callbackUrl.searchParams.set("next", nextPath);
-        }
-        const { data, error } = await supabase.auth.signUp({
-          email: trimmedEmail,
-          password,
-          options: {
-            emailRedirectTo: callbackUrl.toString(),
-          },
-        });
-        if (error) {
-          setRuntimeError(error.message);
-          return;
-        }
-        markReturningUserClient();
-        if (data.session) {
-          markLoggedInClient();
-          router.push(nextPath);
-          router.refresh();
-        } else {
-          setInfoMessage(
-            "Konto oprettet! Tjek din indbakke for at bekræfte din e-mail."
-          );
-        }
+      const { error } = await supabase.auth.signInWithPassword({
+        email: trimmedEmail,
+        password,
+      });
+      if (error) {
+        setRuntimeError(error.message);
+        return;
       }
+      markReturningUserClient();
+      markLoggedInClient();
+      router.push(nextPath);
+      router.refresh();
     } catch (err) {
       setRuntimeError(
         err instanceof Error ? err.message : "Der opstod en uventet fejl."
@@ -401,44 +356,6 @@ export function LoginForm() {
               </div>
             ) : (
               <>
-                {/* Top Segmented Pill Switcher (Login / Sign Up) */}
-                <div className="mb-6 flex justify-center">
-                  <div
-                    role="tablist"
-                    aria-label="Auth mode"
-                    className="inline-flex items-center rounded-[10px] bg-[#F2F4F7] p-[3px]"
-                  >
-                    <button
-                      type="button"
-                      role="tab"
-                      aria-selected={mode === "login"}
-                      onClick={() => switchMode("login")}
-                      className={`inline-flex items-center gap-1.5 rounded-[7px] px-3.5 py-1.5 text-[13px] font-medium transition-all ${
-                        mode === "login"
-                          ? "bg-white text-[#101828] shadow-[0_1px_2px_rgba(16,24,40,0.08)]"
-                          : "text-[#667085] hover:text-[#344054]"
-                      }`}
-                    >
-                      <LogIn className="h-3.5 w-3.5" />
-                      Login
-                    </button>
-                    <button
-                      type="button"
-                      role="tab"
-                      aria-selected={mode === "signup"}
-                      onClick={() => switchMode("signup")}
-                      className={`inline-flex items-center gap-1.5 rounded-[7px] px-3.5 py-1.5 text-[13px] font-medium transition-all ${
-                        mode === "signup"
-                          ? "bg-white text-[#101828] shadow-[0_1px_2px_rgba(16,24,40,0.08)]"
-                          : "text-[#667085] hover:text-[#344054]"
-                      }`}
-                    >
-                      <UserPlus className="h-3.5 w-3.5" />
-                      Sign Up
-                    </button>
-                  </div>
-                </div>
-
                 {/* Error & Info Banners */}
                 {errorText && (
                   <div
@@ -489,31 +406,23 @@ export function LoginForm() {
                       >
                         Password
                       </label>
-                      {mode === "login" && (
-                        <button
-                          type="button"
-                          onClick={handleForgotPassword}
-                          disabled={!authConfigured || anyLoading}
-                          className="text-[12.5px] font-semibold text-[#101828] transition-opacity hover:underline disabled:opacity-50"
-                        >
-                          {resettingPassword ? "Sending..." : "Forgot password?"}
-                        </button>
-                      )}
+                      <button
+                        type="button"
+                        onClick={handleForgotPassword}
+                        disabled={!authConfigured || anyLoading}
+                        className="text-[12.5px] font-semibold text-[#101828] transition-opacity hover:underline disabled:opacity-50"
+                      >
+                        {resettingPassword ? "Sending..." : "Forgot password?"}
+                      </button>
                     </div>
                     <div className="relative">
                       <input
                         id="flake-password"
                         type={showPassword ? "text" : "password"}
-                        autoComplete={
-                          mode === "login" ? "current-password" : "new-password"
-                        }
+                        autoComplete="current-password"
                         value={password}
                         onChange={(e) => setPassword(e.target.value)}
-                        placeholder={
-                          mode === "login"
-                            ? "Enter your password"
-                            : "Create a password (min. 6 chars)"
-                        }
+                        placeholder="Enter your password"
                         disabled={!authConfigured || anyLoading}
                         className="h-11 w-full rounded-[11px] border border-[#E4E7EC] bg-white pl-3.5 pr-10 text-[14px] text-[#101828] placeholder:text-[#98A2B3] transition-colors focus:border-[#111318] focus:outline-none focus:ring-2 focus:ring-[#111318]/5 disabled:bg-[#F9FAFB] disabled:opacity-60"
                       />
@@ -542,7 +451,7 @@ export function LoginForm() {
                     {submittingEmail && (
                       <Loader2 className="h-4 w-4 animate-spin" />
                     )}
-                    {mode === "login" ? "Log In" : "Sign Up"}
+                    Log In
                   </button>
                 </form>
 
@@ -573,34 +482,6 @@ export function LoginForm() {
             )}
           </div>
 
-          {/* Separated Footer Strip matching reference */}
-          {!currentUser && (
-            <div className="border-t border-[#EAECF0] bg-[#F9FAFB] px-7 py-4 text-center text-[13px] text-[#667085]">
-              {mode === "login" ? (
-                <>
-                  Don&apos;t have an account yet?{" "}
-                  <button
-                    type="button"
-                    onClick={() => switchMode("signup")}
-                    className="font-semibold text-[#101828] underline underline-offset-2 transition-opacity hover:opacity-75"
-                  >
-                    Sign up
-                  </button>
-                </>
-              ) : (
-                <>
-                  Already have an account?{" "}
-                  <button
-                    type="button"
-                    onClick={() => switchMode("login")}
-                    className="font-semibold text-[#101828] underline underline-offset-2 transition-opacity hover:opacity-75"
-                  >
-                    Log in
-                  </button>
-                </>
-              )}
-            </div>
-          )}
         </div>
 
         {!currentUser && !requireAuth && (
