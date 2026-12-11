@@ -152,7 +152,7 @@ function extractR2KeyFromUrl(url?: string | null): string | null {
   const clean = (url || "").trim();
   if (!clean) return null;
   const match = clean.match(
-    /^https?:\/\/[^/]+\.r2\.dev\/((?:ads|brands|uploads)\/[^?#]+)/i
+    /^https?:\/\/(?:[^/]+\.r2\.dev|media\.tryflake\.com)\/((?:ads|brands|uploads)\/[^?#]+)/i
   );
   if (!match?.[1]) return null;
   try {

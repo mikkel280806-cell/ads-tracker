@@ -33,7 +33,11 @@ export function isPermanentMediaUrl(url?: string | null): boolean {
   if (!url) return false;
   const r2Base = (process.env.R2_PUBLIC_URL || "").replace(/\/+$/, "");
   if (r2Base && url.startsWith(r2Base)) return true;
-  if (url.includes(".r2.dev/") || url.includes("supabase.co/storage/v1/object/public/")) {
+  if (
+    url.includes(".r2.dev/") ||
+    url.includes("media.tryflake.com/") ||
+    url.includes("supabase.co/storage/v1/object/public/")
+  ) {
     return true;
   }
   return false;

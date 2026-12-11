@@ -13,6 +13,7 @@ import {
   LIKES_FOLDER_ID,
 } from "@/lib/folder-tree";
 import type { Ad, Board, Brand } from "@/lib/types";
+import { rewriteLegacyMediaHost } from "@/lib/media-host";
 import { isVideoMediaUrl } from "@/lib/url-parser";
 
 const CUSTOM_MEDIA_BRAND_ID = "custom-media";
@@ -141,7 +142,18 @@ async function ensureLikesFolderInDb(
   return ensureLikesFolder(folders);
 }
 
+// Stored media links still point at the old r2.dev host; serve them from the
+// Cloudflare-cached media domain instead.
 export async function GET(request: NextRequest) {
+  const res = await getCatalog(request);
+  if (!res.headers.get("content-type")?.includes("application/json")) return res;
+  const body = rewriteLegacyMediaHost(await res.text());
+  const headers = new Headers(res.headers);
+  headers.delete("content-length");
+  return new Response(body, { status: res.status, headers });
+}
+
+async function getCatalog(request: NextRequest) {
   const supabase = getSupabaseServerClient();
   if (!supabase) {
     return NextResponse.json({

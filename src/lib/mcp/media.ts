@@ -1,5 +1,6 @@
 const DIRECT_CSP_HOST_SUFFIXES = [
   "r2.dev",
+  "media.tryflake.com",
   "supabase.co",
   "cdn.shopify.com",
   "fbcdn.net",
@@ -117,6 +118,7 @@ export function getMcpResourceCspDomains(baseOrigin: string): string[] {
     "https://app.tryflake.com",
     "https://ads-tracker-blue.vercel.app",
     "https://pub-8b228ac67af14c78815ab11abdf17d3f.r2.dev",
+    "https://media.tryflake.com",
     "https://nsiuxdczaonsaxzhlwct.supabase.co",
     "https://cdn.shopify.com",
     "https://*.fbcdn.net",

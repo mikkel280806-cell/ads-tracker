@@ -93,7 +93,8 @@ function getHomepageScreenshotUrl(
     storedScreenshotUrl &&
     (storedScreenshotUrl.includes("/ad-media/homepages/") ||
       storedScreenshotUrl.includes("/homepages/") ||
-      storedScreenshotUrl.includes(".r2.dev/"))
+      storedScreenshotUrl.includes(".r2.dev/") ||
+      storedScreenshotUrl.includes("media.tryflake.com/"))
   ) {
     return storedScreenshotUrl;
   }
