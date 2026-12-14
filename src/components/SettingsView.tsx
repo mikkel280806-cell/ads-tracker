@@ -40,11 +40,59 @@ interface ProfileData {
   avatar_url: string | null;
   company: string;
   role: string;
+  business_niche?: string;
+  business_description?: string;
+  preferred_formats?: string[];
   default_market: DefaultMarket;
   preferred_language: ProfileLanguage;
   created_at: string | null;
   updated_at: string | null;
   providers: string[];
+}
+
+const BUSINESS_PROFILE_STORAGE_KEY = "flake_business_profile_v1";
+
+const FOR_YOU_FORMAT_OPTIONS = [
+  "UGC",
+  "Founder Ad",
+  "Product Demo",
+  "Before & After",
+  "Us vs Them",
+  "AI Drama",
+  "Pixar / 3D Animation",
+  "Claymation",
+  "Unboxing",
+  "Testimonial",
+  "Offer Ad",
+  "Skit / Comedy",
+] as const;
+
+function cacheBusinessProfileLocal(profile: {
+  company?: string;
+  role?: string;
+  business_niche?: string;
+  business_description?: string;
+  preferred_formats?: string[];
+  default_market?: DefaultMarket;
+}) {
+  if (typeof window === "undefined") return;
+  try {
+    localStorage.setItem(
+      BUSINESS_PROFILE_STORAGE_KEY,
+      JSON.stringify({
+        company: profile.company || "",
+        role: profile.role || "",
+        business_niche: profile.business_niche || "",
+        business_description: profile.business_description || "",
+        preferred_formats: Array.isArray(profile.preferred_formats)
+          ? profile.preferred_formats
+          : [],
+        default_market: profile.default_market || "ALL",
+      })
+    );
+  } catch {
+    // ignore storage restrictions
+  }
 }
 
 interface ProfileApiResponse {
@@ -156,6 +204,9 @@ export function SettingsView() {
   const [fullName, setFullName] = useState("");
   const [company, setCompany] = useState("");
   const [role, setRole] = useState("");
+  const [businessNiche, setBusinessNiche] = useState("");
+  const [businessDescription, setBusinessDescription] = useState("");
+  const [preferredFormats, setPreferredFormats] = useState<string[]>([]);
   const [defaultMarket, setDefaultMarket] = useState<DefaultMarket>("ALL");
   const [preferredLanguage, setPreferredLanguage] = useState<ProfileLanguage>("en");
   const [avatarFailed, setAvatarFailed] = useState(false);
@@ -209,7 +260,15 @@ export function SettingsView() {
         setFullName(data.profile.full_name || "");
         setCompany(data.profile.company || "");
         setRole(data.profile.role || "");
+        setBusinessNiche(data.profile.business_niche || "");
+        setBusinessDescription(data.profile.business_description || "");
+        setPreferredFormats(
+          Array.isArray(data.profile.preferred_formats)
+            ? data.profile.preferred_formats
+            : []
+        );
         setDefaultMarket(data.profile.default_market || "ALL");
+        cacheBusinessProfileLocal(data.profile);
         const resolvedLang: ProfileLanguage =
           data.profile.preferred_language === "en" ? "en" : "en";
         setPreferredLanguage(resolvedLang);
@@ -258,6 +317,9 @@ export function SettingsView() {
           full_name: fullName.trim(),
           company: company.trim(),
           role: role.trim(),
+          business_niche: businessNiche.trim(),
+          business_description: businessDescription.trim(),
+          preferred_formats: preferredFormats,
         }),
       });
       const data = (await res.json()) as ProfileApiResponse;
@@ -268,6 +330,14 @@ export function SettingsView() {
       setFullName(data.profile.full_name || "");
       setCompany(data.profile.company || "");
       setRole(data.profile.role || "");
+      setBusinessNiche(data.profile.business_niche || "");
+      setBusinessDescription(data.profile.business_description || "");
+      setPreferredFormats(
+        Array.isArray(data.profile.preferred_formats)
+          ? data.profile.preferred_formats
+          : []
+      );
+      cacheBusinessProfileLocal(data.profile);
       setProfileSaved(true);
       router.refresh();
       window.setTimeout(() => setProfileSaved(false), 3000);
@@ -302,6 +372,7 @@ export function SettingsView() {
         throw new Error(data.error || "Kunne ikke gemme præference.");
       }
       setProfile(data.profile);
+      cacheBusinessProfileLocal(data.profile);
       setPrefsSaved(true);
       window.setTimeout(() => setPrefsSaved(false), 2500);
     } catch (err) {
@@ -662,6 +733,79 @@ export function SettingsView() {
                           maxLength={120}
                           className="h-10 w-full rounded-[10px] border border-[#E4E7EC] bg-white px-3.5 text-[13.5px] text-[#101828] placeholder:text-[#98A2B3] transition-colors focus:border-[#111318] focus:outline-none focus:ring-2 focus:ring-[#111318]/5"
                         />
+                      </div>
+
+                      <div className="sm:col-span-2">
+                        <label
+                          htmlFor="profile-niche"
+                          className="mb-1.5 block text-[12.5px] font-medium text-[#344054]"
+                        >
+                          Branche / Niche
+                        </label>
+                        <input
+                          id="profile-niche"
+                          type="text"
+                          value={businessNiche}
+                          onChange={(e) => setBusinessNiche(e.target.value)}
+                          placeholder="F.eks. Ergonomiske møbler, Skincare, Supplements, Footwear"
+                          maxLength={160}
+                          className="h-10 w-full rounded-[10px] border border-[#E4E7EC] bg-white px-3.5 text-[13.5px] text-[#101828] placeholder:text-[#98A2B3] transition-colors focus:border-[#111318] focus:outline-none focus:ring-2 focus:ring-[#111318]/5"
+                        />
+                      </div>
+
+                      <div className="sm:col-span-2">
+                        <label
+                          htmlFor="profile-business-desc"
+                          className="mb-1.5 block text-[12.5px] font-medium text-[#344054]"
+                        >
+                          Om din virksomhed & målgruppe
+                        </label>
+                        <textarea
+                          id="profile-business-desc"
+                          rows={2}
+                          value={businessDescription}
+                          onChange={(e) => setBusinessDescription(e.target.value)}
+                          placeholder="Hvad sælger I, og hvilken type inspiration søger du til For You?"
+                          maxLength={320}
+                          className="w-full resize-none rounded-[10px] border border-[#E4E7EC] bg-white px-3.5 py-2.5 text-[13.5px] text-[#101828] placeholder:text-[#98A2B3] transition-colors focus:border-[#111318] focus:outline-none focus:ring-2 focus:ring-[#111318]/5"
+                        />
+                      </div>
+
+                      <div className="sm:col-span-2">
+                        <span className="mb-1.5 block text-[12.5px] font-medium text-[#344054]">
+                          Foretrukne ad-stilarter (For You)
+                        </span>
+                        <div className="flex flex-wrap gap-1.5">
+                          {FOR_YOU_FORMAT_OPTIONS.map((fmt) => {
+                            const active = preferredFormats.includes(fmt);
+                            return (
+                              <button
+                                key={fmt}
+                                type="button"
+                                data-no-glass="true"
+                                onClick={() =>
+                                  setPreferredFormats((prev) =>
+                                    prev.includes(fmt)
+                                      ? prev.filter((item) => item !== fmt)
+                                      : prev.length < 8
+                                        ? [...prev, fmt]
+                                        : prev
+                                  )
+                                }
+                                className={`rounded-full border px-3 py-1 text-[12px] font-medium transition-colors ${
+                                  active
+                                    ? "border-[#0027eb] bg-[#0027eb]/10 text-[#0027eb]"
+                                    : "border-[#E4E7EC] bg-[#F9FAFB] text-[#475467] hover:border-[#D0D5DD] hover:text-[#101828]"
+                                }`}
+                              >
+                                {fmt}
+                              </button>
+                            );
+                          })}
+                        </div>
+                        <p className="mt-1.5 text-[11.5px] text-[#98A2B3]">
+                          Bruges sammen med dine likes, gemte mapper og visninger til at skræddersy For You.
+                        </p>
                       </div>
 
                       <div className="sm:col-span-2">

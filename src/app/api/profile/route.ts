@@ -20,6 +20,20 @@ const updateProfileSchema = z.object({
     .trim()
     .max(120, "Rolle må højst være 120 tegn.")
     .optional(),
+  business_niche: z
+    .string()
+    .trim()
+    .max(160, "Branche må højst være 160 tegn.")
+    .optional(),
+  business_description: z
+    .string()
+    .trim()
+    .max(320, "Beskrivelsen må højst være 320 tegn.")
+    .optional(),
+  preferred_formats: z
+    .array(z.string().trim().max(48))
+    .max(8, "Vælg højst 8 foretrukne formater.")
+    .optional(),
   default_market: z.enum(["ALL", "DK", "US"]).optional(),
   preferred_language: z.enum(["en"]).optional(),
 });
@@ -107,6 +121,17 @@ function buildProfilePayload(
   const metaCompany =
     typeof meta.company === "string" ? meta.company.trim() : "";
   const metaRole = typeof meta.role === "string" ? meta.role.trim() : "";
+  const metaBusinessNiche =
+    typeof meta.business_niche === "string" ? meta.business_niche.trim() : "";
+  const metaBusinessDescription =
+    typeof meta.business_description === "string"
+      ? meta.business_description.trim()
+      : "";
+  const metaPreferredFormats = Array.isArray(meta.preferred_formats)
+    ? meta.preferred_formats.filter(
+        (v): v is string => typeof v === "string" && v.trim().length > 0
+      )
+    : [];
   const metaMarket =
     typeof meta.default_market === "string" ? meta.default_market : undefined;
   const metaLanguage =
@@ -121,6 +146,9 @@ function buildProfilePayload(
     avatar_url: row?.avatar_url || metaAvatar,
     company: row?.company ?? metaCompany,
     role: row?.role ?? metaRole,
+    business_niche: metaBusinessNiche,
+    business_description: metaBusinessDescription,
+    preferred_formats: metaPreferredFormats,
     default_market: normalizeMarket(row?.default_market ?? metaMarket),
     preferred_language: normalizeLanguage(row?.preferred_language ?? metaLanguage),
     created_at: row?.created_at || user.created_at || null,
@@ -249,13 +277,29 @@ export async function PATCH(request: NextRequest) {
     );
   }
 
-  const { full_name, company, role, default_market, preferred_language } = parsed.data;
+  const {
+    full_name,
+    company,
+    role,
+    business_niche,
+    business_description,
+    preferred_formats,
+    default_market,
+    preferred_language,
+  } = parsed.data;
 
   // 1. Always persist onto Supabase Auth user_metadata (works across devices immediately)
   const nextMeta: Record<string, unknown> = {};
   if (full_name !== undefined) nextMeta.full_name = full_name || null;
   if (company !== undefined) nextMeta.company = company || null;
   if (role !== undefined) nextMeta.role = role || null;
+  if (business_niche !== undefined) nextMeta.business_niche = business_niche || null;
+  if (business_description !== undefined) {
+    nextMeta.business_description = business_description || null;
+  }
+  if (preferred_formats !== undefined) {
+    nextMeta.preferred_formats = preferred_formats;
+  }
   if (default_market !== undefined) nextMeta.default_market = default_market;
   if (preferred_language !== undefined) nextMeta.preferred_language = preferred_language;
 

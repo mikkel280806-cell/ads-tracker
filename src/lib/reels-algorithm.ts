@@ -1,4 +1,5 @@
 import type { AdRankingMeta } from "./ad-ranking";
+import { LIKES_FOLDER_ID } from "./folder-tree";
 import { detectSeasonalSale, getSeasonalRelevance } from "./seasonal-sales";
 import type { Ad, Brand } from "./types";
 import { getActiveDays, isVideoMediaUrl } from "./url-parser";
@@ -14,6 +15,25 @@ export type ReelsInteractionType =
   | "inspect"
   | "share";
 
+export interface ReelsBusinessProfile {
+  company?: string;
+  role?: string;
+  business_niche?: string;
+  business_description?: string;
+  preferred_formats?: string[];
+  default_market?: "ALL" | "DK" | "US";
+}
+
+export interface ReelsPsychSum {
+  curiosity: number;
+  empowerment: number;
+  achievement: number;
+  fear: number;
+  urgency: number;
+  nurturance: number;
+  totalWeight: number;
+}
+
 export interface ReelsTasteProfile {
   updatedAt: number;
   brands: Record<string, number>;
@@ -21,15 +41,40 @@ export interface ReelsTasteProfile {
   styles: Record<string, number>;
   markets: Record<string, number>;
   formats: Record<string, number>;
+  hookTypes: Record<string, number>;
+  funnelStages: Record<string, number>;
+  awarenessLevels: Record<string, number>;
+  psychSum: ReelsPsychSum;
+  recentEngagedIds: string[];
+  recentSkippedIds: string[];
   seenAt: Record<string, number>;
 }
 
 const TASTE_STORAGE_KEY = "flake_reels_taste_v1";
+const BUSINESS_PROFILE_STORAGE_KEY = "flake_business_profile_v1";
 const HALF_LIFE_DAYS = 14;
 const MAX_SEEN_ENTRIES = 1500;
 const MIN_WEIGHT = -12;
 const MAX_WEIGHT = 30;
-const DIVERSITY_POOL_SIZE = 240;
+const DIVERSITY_POOL_SIZE = 360;
+
+const BUSINESS_STOP_WORDS = new Set([
+  "the", "and", "for", "with", "that", "this", "from", "your", "our", "are",
+  "og", "med", "til", "for", "fra", "som", "der", "det", "den", "jeg", "vi",
+  "sælger", "virksomhed", "brand", "shop", "store", "aps", "inc", "llc", "com",
+]);
+
+export function loadCachedBusinessProfile(): ReelsBusinessProfile | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const raw = window.localStorage.getItem(BUSINESS_PROFILE_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as ReelsBusinessProfile;
+    return parsed && typeof parsed === "object" ? parsed : null;
+  } catch {
+    return null;
+  }
+}
 
 const INTERACTION_WEIGHTS: Record<ReelsInteractionType, number> = {
   skip: -0.65,
@@ -54,6 +99,36 @@ function seededHash(input: string): number {
   return ((h >>> 0) % 10_000) / 10_000;
 }
 
+function createEmptyPsychSum(): ReelsPsychSum {
+  return {
+    curiosity: 0,
+    empowerment: 0,
+    achievement: 0,
+    fear: 0,
+    urgency: 0,
+    nurturance: 0,
+    totalWeight: 0,
+  };
+}
+
+function decayPsychSum(
+  raw: Partial<ReelsPsychSum> | undefined,
+  decayFactor: number
+): ReelsPsychSum {
+  if (!raw || typeof raw !== "object") return createEmptyPsychSum();
+  const num = (v: unknown) =>
+    typeof v === "number" && Number.isFinite(v) ? v * decayFactor : 0;
+  return {
+    curiosity: num(raw.curiosity),
+    empowerment: num(raw.empowerment),
+    achievement: num(raw.achievement),
+    fear: num(raw.fear),
+    urgency: num(raw.urgency),
+    nurturance: num(raw.nurturance),
+    totalWeight: num(raw.totalWeight),
+  };
+}
+
 function createEmptyTasteProfile(): ReelsTasteProfile {
   return {
     updatedAt: Date.now(),
@@ -62,6 +137,12 @@ function createEmptyTasteProfile(): ReelsTasteProfile {
     styles: {},
     markets: {},
     formats: {},
+    hookTypes: {},
+    funnelStages: {},
+    awarenessLevels: {},
+    psychSum: createEmptyPsychSum(),
+    recentEngagedIds: [],
+    recentSkippedIds: [],
     seenAt: {},
   };
 }
@@ -95,7 +176,10 @@ function pruneSeenAt(
 
 function getAdStyleKeys(ad: Ad, brand?: Brand): string[] {
   const visualTags = Array.isArray(ad.ai_analysis?.visual_tags)
-    ? ad.ai_analysis.visual_tags.slice(0, 4)
+    ? ad.ai_analysis.visual_tags.slice(0, 6)
+    : [];
+  const visualStyles = Array.isArray(ad.ai_analysis?.visual_style)
+    ? ad.ai_analysis.visual_style.slice(0, 4)
     : [];
   const keys = [
     ad.ai_analysis?.creative_format,
@@ -106,6 +190,7 @@ function getAdStyleKeys(ad: Ad, brand?: Brand): string[] {
     ad.ai_angle,
     ad.ai_format,
     brand?.category,
+    ...visualStyles,
     ...visualTags,
   ];
   const out = new Set<string>();
@@ -162,6 +247,32 @@ function applySignalToProfile(
     getAdFormatKey(ad),
     delta * 0.4
   );
+  const hookKey = (ad.ai_analysis?.hook_type || ad.hook_category || "")
+    .trim()
+    .toLowerCase();
+  const hookTypes = bumpAffinity(profile.hookTypes, hookKey, delta * 0.6);
+  const funnelKey = (ad.ai_analysis?.funnel_stage || "").trim().toUpperCase();
+  const funnelStages = bumpAffinity(profile.funnelStages, funnelKey, delta * 0.5);
+  const awarenessKey = (ad.ai_analysis?.awareness_level || "").trim().toLowerCase();
+  const awarenessLevels = bumpAffinity(
+    profile.awarenessLevels,
+    awarenessKey,
+    delta * 0.5
+  );
+
+  let psychSum = profile.psychSum;
+  const scores = ad.ai_analysis?.scores;
+  if (delta > 0 && scores) {
+    psychSum = {
+      curiosity: profile.psychSum.curiosity + (scores.curiosity || 0) * delta,
+      empowerment: profile.psychSum.empowerment + (scores.empowerment || 0) * delta,
+      achievement: profile.psychSum.achievement + (scores.achievement || 0) * delta,
+      fear: profile.psychSum.fear + (scores.fear || 0) * delta,
+      urgency: profile.psychSum.urgency + (scores.urgency || 0) * delta,
+      nurturance: profile.psychSum.nurturance + (scores.nurturance || 0) * delta,
+      totalWeight: profile.psychSum.totalWeight + delta,
+    };
+  }
 
   return {
     updatedAt: Date.now(),
@@ -170,6 +281,12 @@ function applySignalToProfile(
     styles,
     markets,
     formats,
+    hookTypes,
+    funnelStages,
+    awarenessLevels,
+    psychSum,
+    recentEngagedIds: profile.recentEngagedIds,
+    recentSkippedIds: profile.recentSkippedIds,
     seenAt: profile.seenAt,
   };
 }
@@ -222,6 +339,16 @@ export function loadTasteProfile(ads: Ad[], brands: Brand[]): ReelsTasteProfile 
           styles: decayMap(parsed.styles, decayFactor),
           markets: decayMap(parsed.markets, decayFactor),
           formats: decayMap(parsed.formats, decayFactor),
+          hookTypes: decayMap(parsed.hookTypes, decayFactor),
+          funnelStages: decayMap(parsed.funnelStages, decayFactor),
+          awarenessLevels: decayMap(parsed.awarenessLevels, decayFactor),
+          psychSum: decayPsychSum(parsed.psychSum, decayFactor),
+          recentEngagedIds: Array.isArray(parsed.recentEngagedIds)
+            ? parsed.recentEngagedIds.filter((x): x is string => typeof x === "string").slice(0, 30)
+            : [],
+          recentSkippedIds: Array.isArray(parsed.recentSkippedIds)
+            ? parsed.recentSkippedIds.filter((x): x is string => typeof x === "string").slice(0, 20)
+            : [],
           seenAt: pruneSeenAt(parsed.seenAt),
         };
       }
@@ -233,14 +360,16 @@ export function loadTasteProfile(ads: Ad[], brands: Brand[]): ReelsTasteProfile 
   const brandById = new Map(brands.map((b) => [b.id, b]));
   const isColdStart = computeTotalSignalMagnitude(profile) < 2;
 
-  // Always incorporate saved folders & favorites (full weight on cold-start, capped gentle blend otherwise)
-  const folderWeight = isColdStart ? 3.5 : 0.65;
-  const favWeight = isColdStart ? 2.8 : 0.5;
+  // Always incorporate saved folders & favorites (distinguish custom folders vs Likes)
+  const customFolderWeight = isColdStart ? 4.5 : 1.1;
+  const favWeight = isColdStart ? 3.0 : 0.7;
   for (const ad of ads) {
     const brand = brandById.get(ad.brand_id);
-    if (ad.board_ids.length > 0) {
-      profile = applySignalToProfile(profile, ad, brand, folderWeight);
-    } else if (ad.is_favorite) {
+    const inCustomFolder = ad.board_ids.some((id) => id !== LIKES_FOLDER_ID);
+    const isLiked = ad.is_favorite || ad.board_ids.includes(LIKES_FOLDER_ID);
+    if (inCustomFolder) {
+      profile = applySignalToProfile(profile, ad, brand, customFolderWeight);
+    } else if (isLiked) {
       profile = applySignalToProfile(profile, ad, brand, favWeight);
     }
   }
@@ -299,8 +428,22 @@ export function recordReelsInteraction(
   if (sessionSeenIds) {
     sessionSeenIds.add(ad.id);
   }
+
+  let recentEngagedIds = updated.recentEngagedIds;
+  let recentSkippedIds = updated.recentSkippedIds;
+  if (type === "skip") {
+    if (!recentEngagedIds.includes(ad.id)) {
+      recentSkippedIds = [ad.id, ...recentSkippedIds.filter((id) => id !== ad.id)].slice(0, 20);
+    }
+  } else {
+    recentEngagedIds = [ad.id, ...recentEngagedIds.filter((id) => id !== ad.id)].slice(0, 30);
+    recentSkippedIds = recentSkippedIds.filter((id) => id !== ad.id);
+  }
+
   const finalProfile: ReelsTasteProfile = {
     ...updated,
+    recentEngagedIds,
+    recentSkippedIds,
     seenAt: nextSeenAt,
   };
   saveTasteProfile(finalProfile);
@@ -358,6 +501,111 @@ function isDcoAd(ad: Ad): boolean {
   );
 }
 
+function tokenizeBusinessTerms(business?: ReelsBusinessProfile | null): string[] {
+  if (!business) return [];
+  const raw = [
+    business.company,
+    business.business_niche,
+    business.business_description,
+  ]
+    .filter(Boolean)
+    .join(" ")
+    .toLowerCase();
+  const tokens = raw.match(/[a-z0-9æøåäöü]{3,}/g) || [];
+  const unique = new Set<string>();
+  for (const t of tokens) {
+    if (!BUSINESS_STOP_WORDS.has(t)) unique.add(t);
+  }
+  return Array.from(unique);
+}
+
+function computeBusinessFitScore(
+  ad: Ad,
+  brand: Brand | undefined,
+  businessTerms: string[],
+  businessProfile?: ReelsBusinessProfile | null
+): number {
+  if (!businessProfile) return 0;
+  let score = 0;
+
+  if (businessTerms.length > 0) {
+    const hay = [
+      brand?.category,
+      ...(brand?.sub_categories || []),
+      brand?.description,
+      ad.ai_analysis?.creative_target,
+      ad.ai_analysis?.semantic_summary,
+      ...(ad.ai_analysis?.visual_tags || []),
+      ad.headline,
+      ad.primary_text,
+    ]
+      .filter(Boolean)
+      .join(" ")
+      .toLowerCase();
+
+    let hits = 0;
+    for (const term of businessTerms) {
+      if (hay.includes(term)) hits++;
+    }
+    score += Math.min(12, hits * 4);
+  }
+
+  if (
+    Array.isArray(businessProfile.preferred_formats) &&
+    businessProfile.preferred_formats.length > 0 &&
+    ad.ai_analysis?.creative_format
+  ) {
+    const cfLower = ad.ai_analysis.creative_format.toLowerCase();
+    const matched = businessProfile.preferred_formats.some(
+      (f) => f.trim().toLowerCase() === cfLower
+    );
+    if (matched) score += 9;
+  }
+
+  if (
+    businessProfile.default_market &&
+    businessProfile.default_market !== "ALL"
+  ) {
+    if (businessProfile.default_market === "DK" && ad.market === "DK") {
+      score += 5;
+    } else if (businessProfile.default_market === "US" && ad.market !== "DK") {
+      score += 5;
+    }
+  }
+
+  return Math.min(22, score);
+}
+
+function computePsychAlignmentScore(
+  ad: Ad,
+  psychSum: ReelsPsychSum
+): number {
+  if (psychSum.totalWeight < 2 || !ad.ai_analysis?.scores) return 0;
+  const s = ad.ai_analysis.scores;
+  const keys = [
+    "curiosity",
+    "empowerment",
+    "achievement",
+    "fear",
+    "urgency",
+    "nurturance",
+  ] as const;
+
+  let dot = 0;
+  let normA = 0;
+  let normB = 0;
+  for (const k of keys) {
+    const a = psychSum[k] / psychSum.totalWeight;
+    const b = s[k] || 0;
+    dot += a * b;
+    normA += a * a;
+    normB += b * b;
+  }
+  if (normA <= 0 || normB <= 0) return 0;
+  const cos = dot / (Math.sqrt(normA) * Math.sqrt(normB));
+  return Math.max(0, Math.min(6, (cos - 0.55) * 14));
+}
+
 function scoreForYouAd(
   ad: Ad,
   brand: Brand | undefined,
@@ -365,7 +613,10 @@ function scoreForYouAd(
   profile: ReelsTasteProfile,
   sessionSeed: number,
   sessionSeenIds?: Set<string>,
-  now: Date = new Date()
+  now: Date = new Date(),
+  businessProfile?: ReelsBusinessProfile | null,
+  businessTerms: string[] = [],
+  semanticScores?: Record<string, number>
 ): number {
   const winnerScore = meta?.winnerScore ?? 45;
   const dailyImpressions = meta?.dailyImpressions ?? 1500;
@@ -393,7 +644,7 @@ function scoreForYouAd(
     (dco ? 24 : 0) -
     (isBareOfferAd && offerAffinity <= 0 ? 7 : 0);
 
-  // 2. Personal Affinity (-18 to +38 range)
+  // 2. Personal Affinity (brands, categories, styles, hooks, funnel, awareness)
   const brandWeight = profile.brands[ad.brand_id] ?? 0;
   const catKey = brand?.category?.trim().toLowerCase() || "";
   const categoryWeight = catKey ? (profile.categories[catKey] ?? 0) : 0;
@@ -405,13 +656,40 @@ function scoreForYouAd(
       : 0;
   const marketWeight = profile.markets[ad.market] ?? 0;
   const formatWeight = profile.formats[getAdFormatKey(ad)] ?? 0;
+  const hookKey = (ad.ai_analysis?.hook_type || ad.hook_category || "")
+    .trim()
+    .toLowerCase();
+  const hookWeight = hookKey ? (profile.hookTypes[hookKey] ?? 0) : 0;
+  const funnelKey = (ad.ai_analysis?.funnel_stage || "").trim().toUpperCase();
+  const funnelWeight = funnelKey ? (profile.funnelStages[funnelKey] ?? 0) : 0;
+  const awarenessKey = (ad.ai_analysis?.awareness_level || "").trim().toLowerCase();
+  const awarenessWeight = awarenessKey
+    ? (profile.awarenessLevels[awarenessKey] ?? 0)
+    : 0;
 
   const affinityScore =
     Math.tanh(brandWeight / 6) * 12 +
     Math.tanh(categoryWeight / 6) * 11 +
     Math.tanh(styleWeight / 6) * 9 +
     Math.tanh(marketWeight / 6) * 4 +
-    Math.tanh(formatWeight / 6) * 4;
+    Math.tanh(formatWeight / 6) * 4 +
+    Math.tanh(hookWeight / 5) * 5 +
+    Math.tanh(funnelWeight / 5) * 3.5 +
+    Math.tanh(awarenessWeight / 5) * 3.5;
+
+  // 2b. Semantic Vector DNA + Company Fit + Psychological Trigger Alignment
+  const rawSim = semanticScores?.[ad.id];
+  const semanticScore =
+    typeof rawSim === "number" && Number.isFinite(rawSim)
+      ? Math.max(0, Math.min(30, (rawSim - 0.28) * 58))
+      : 0;
+  const businessFitScore = computeBusinessFitScore(
+    ad,
+    brand,
+    businessTerms,
+    businessProfile
+  );
+  const psychScore = computePsychAlignmentScore(ad, profile.psychSum);
 
   // 3. Calendar Freshness & Seasonal Relevance
   let freshnessBonus = 0;
@@ -449,7 +727,7 @@ function scoreForYouAd(
 
   // 5. Fresh Session Discovery & Unseen-Brand Exploration
   const unseenBrandBonus =
-    isUnseen && brandWeight === 0 && winnerScore >= 55 ? 10 : 0;
+    isUnseen && brandWeight === 0 && winnerScore >= 60 ? 10 : 0;
   const sessionVariance = isUnseen
     ? seededHash(`${ad.id}:${sessionSeed}`) * 14
     : 0;
@@ -458,6 +736,9 @@ function scoreForYouAd(
   return (
     qualityScore +
     affinityScore +
+    semanticScore +
+    businessFitScore +
+    psychScore +
     freshnessBonus +
     seasonalScore +
     exploreBoost +
@@ -558,6 +839,7 @@ function greedyDiversitySelect(
     categoryPenalty: number;
     creativeFormatPenalty?: number;
     consecutiveImagePenalty: number;
+    maxPerBrandInPool?: number;
   },
   precedingTail: Ad[] = []
 ): Ad[] {
@@ -565,8 +847,21 @@ function greedyDiversitySelect(
     return scoredCandidates.map((c) => c.ad);
   }
 
-  const head = scoredCandidates.slice(0, DIVERSITY_POOL_SIZE);
-  const tail = scoredCandidates.slice(DIVERSITY_POOL_SIZE);
+  const maxPerBrand = options.maxPerBrandInPool ?? 6;
+  const poolBrandCounts = new Map<string, number>();
+  const head: DiversityCandidate[] = [];
+  const tail: DiversityCandidate[] = [];
+  for (const cand of scoredCandidates) {
+    if (head.length < DIVERSITY_POOL_SIZE) {
+      const cnt = poolBrandCounts.get(cand.ad.brand_id) ?? 0;
+      if (cnt < maxPerBrand) {
+        poolBrandCounts.set(cand.ad.brand_id, cnt + 1);
+        head.push(cand);
+        continue;
+      }
+    }
+    tail.push(cand);
+  }
 
   const selected: Ad[] = [];
   const brandTotalCount = new Map<string, number>();
@@ -667,6 +962,8 @@ export interface BuildReelsFeedParams {
   sessionSeed: number;
   sessionSeenIds?: Set<string>;
   now?: Date;
+  businessProfile?: ReelsBusinessProfile | null;
+  semanticScores?: Record<string, number>;
 }
 
 export function buildReelsFeed({
@@ -678,6 +975,8 @@ export function buildReelsFeed({
   sessionSeed,
   sessionSeenIds,
   now = new Date(),
+  businessProfile,
+  semanticScores,
 }: BuildReelsFeedParams): Ad[] {
   const eligible = ads.filter(isReelEligibleAd);
   const brandById = new Map(brands.map((b) => [b.id, b]));
@@ -687,6 +986,7 @@ export function buildReelsFeed({
       isAdAllowedInReelsTab(ad, "for-you", now)
     );
     const pool = seasonalFiltered.length >= 10 ? seasonalFiltered : eligible;
+    const businessTerms = tokenizeBusinessTerms(businessProfile);
 
     const scored: DiversityCandidate[] = pool
       .map((ad) => {
@@ -700,7 +1000,10 @@ export function buildReelsFeed({
             profile,
             sessionSeed,
             sessionSeenIds,
-            now
+            now,
+            businessProfile,
+            businessTerms,
+            semanticScores
           ),
           category: brand?.category?.trim().toLowerCase() || "",
           creativeFormat: (ad.ai_analysis?.creative_format || "").trim().toLowerCase(),
@@ -710,12 +1013,13 @@ export function buildReelsFeed({
       .sort((a, b) => b.baseScore - a.baseScore);
 
     return greedyDiversitySelect(scored, {
-      brandWindow: 7,
-      sameBrandPenalty: 95,
-      brandDepthPenalty: 36,
+      brandWindow: 8,
+      sameBrandPenalty: 110,
+      brandDepthPenalty: 58,
       categoryPenalty: 18,
       creativeFormatPenalty: 14,
       consecutiveImagePenalty: 14,
+      maxPerBrandInPool: 4,
     });
   }
 
@@ -780,6 +1084,8 @@ export interface RerankUpcomingReelsParams {
   sessionSeed: number;
   sessionSeenIds?: Set<string>;
   now?: Date;
+  businessProfile?: ReelsBusinessProfile | null;
+  semanticScores?: Record<string, number>;
 }
 
 export function rerankUpcomingReels({
@@ -792,9 +1098,11 @@ export function rerankUpcomingReels({
   sessionSeed,
   sessionSeenIds,
   now = new Date(),
+  businessProfile,
+  semanticScores,
 }: RerankUpcomingReelsParams): Ad[] {
   if (tab !== "for-you") return currentFeed;
-  const freezeUntil = Math.min(currentFeed.length, currentIndex + 8);
+  const freezeUntil = Math.min(currentFeed.length, currentIndex + 6);
   if (freezeUntil >= currentFeed.length) return currentFeed;
 
   const frozenPrefix = currentFeed.slice(0, freezeUntil);
@@ -806,6 +1114,7 @@ export function rerankUpcomingReels({
   const rerankWindow = upcoming.slice(0, 300);
   const untouchedTail = upcoming.slice(300);
   const brandById = new Map(brands.map((b) => [b.id, b]));
+  const businessTerms = tokenizeBusinessTerms(businessProfile);
 
   const scoredUpcoming: DiversityCandidate[] = rerankWindow
     .map((ad) => {
@@ -819,7 +1128,10 @@ export function rerankUpcomingReels({
           profile,
           sessionSeed,
           sessionSeenIds,
-          now
+          now,
+          businessProfile,
+          businessTerms,
+          semanticScores
         ),
         category: brand?.category?.trim().toLowerCase() || "",
         creativeFormat: (ad.ai_analysis?.creative_format || "").trim().toLowerCase(),
@@ -831,12 +1143,13 @@ export function rerankUpcomingReels({
   const rerankedSuffix = greedyDiversitySelect(
     scoredUpcoming,
     {
-      brandWindow: 7,
-      sameBrandPenalty: 95,
-      brandDepthPenalty: 36,
+      brandWindow: 8,
+      sameBrandPenalty: 110,
+      brandDepthPenalty: 58,
       categoryPenalty: 18,
       creativeFormatPenalty: 14,
       consecutiveImagePenalty: 14,
+      maxPerBrandInPool: 4,
     },
     frozenPrefix
   );

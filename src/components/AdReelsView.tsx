@@ -29,10 +29,12 @@ import {
 import {
   buildReelsFeed,
   isAdAllowedInReelsTab,
+  loadCachedBusinessProfile,
   loadTasteProfile,
   markAdSeen,
   recordReelsInteraction,
   rerankUpcomingReels,
+  type ReelsBusinessProfile,
   type ReelsInteractionType,
   type ReelsTab,
   type ReelsTasteProfile,
@@ -43,6 +45,76 @@ import { flattenFoldersForPicker } from "@/lib/folder-tree";
 import { getActiveDays, isVideoMediaUrl } from "@/lib/url-parser";
 import { AiAnalysisPanel } from "./AiAnalysisPanel";
 import { ShareToColleagueSheet } from "./ShareToColleagueSheet";
+
+// ---------------------------------------------------------------------------
+// Semantic DNA personalization cache (module-level, shared with prewarmReels)
+// ---------------------------------------------------------------------------
+const SEMANTIC_CACHE_TTL_MS = 10 * 60 * 1000;
+let cachedSemanticScores: {
+  scores: Record<string, number>;
+  fetchedAt: number;
+  seedSig: string;
+} | null = null;
+let semanticFetchInflight: Promise<Record<string, number>> | null = null;
+
+function buildSemanticSeedSig(
+  profile: ReelsTasteProfile,
+  business?: ReelsBusinessProfile | null
+): string {
+  const biz = business
+    ? `${business.company || ""}|${business.business_niche || ""}|${business.business_description || ""}|${(business.preferred_formats || []).join(",")}`
+    : "";
+  return `${profile.recentEngagedIds.slice(0, 10).join(",")}:${profile.recentSkippedIds.slice(0, 6).join(",")}:${biz}`;
+}
+
+async function fetchSemanticScores(
+  profile: ReelsTasteProfile,
+  business?: ReelsBusinessProfile | null,
+  force = false
+): Promise<Record<string, number>> {
+  if (typeof window === "undefined") return {};
+  const seedSig = buildSemanticSeedSig(profile, business);
+  if (
+    !force &&
+    cachedSemanticScores &&
+    Date.now() - cachedSemanticScores.fetchedAt < SEMANTIC_CACHE_TTL_MS &&
+    cachedSemanticScores.seedSig === seedSig
+  ) {
+    return cachedSemanticScores.scores;
+  }
+  if (semanticFetchInflight && !force) {
+    return semanticFetchInflight;
+  }
+
+  const req = fetch("/api/reels-personalize", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      watchedIds: profile.recentEngagedIds.slice(0, 30),
+      skippedIds: profile.recentSkippedIds.slice(0, 20),
+      business: business || loadCachedBusinessProfile() || undefined,
+    }),
+  })
+    .then((res) => (res.ok ? res.json() : null))
+    .then((data: { ok?: boolean; scores?: Record<string, number> } | null) => {
+      const scores = data?.ok && data.scores ? data.scores : {};
+      cachedSemanticScores = {
+        scores,
+        fetchedAt: Date.now(),
+        seedSig,
+      };
+      return scores;
+    })
+    .catch(() => cachedSemanticScores?.scores ?? {})
+    .finally(() => {
+      if (semanticFetchInflight === req) {
+        semanticFetchInflight = null;
+      }
+    });
+
+  semanticFetchInflight = req;
+  return req;
+}
 
 // ---------------------------------------------------------------------------
 // Prewarm: the app builds the opening Shorts feed while idle (before the user
@@ -61,10 +133,14 @@ let prewarmedReelsFeed: PrewarmedReelsFeed | null = null;
 function computeReelsStart(
   ads: Ad[],
   brands: Brand[],
-  rankIndex: Map<string, AdRankingMeta>
+  rankIndex: Map<string, AdRankingMeta>,
+  businessProfile?: ReelsBusinessProfile | null,
+  semanticScores?: Record<string, number>
 ): PrewarmedReelsFeed {
   const seed = Math.floor(Math.random() * 1_000_000) + 1;
   const profile = loadTasteProfile(ads, brands);
+  const resolvedBusiness = businessProfile ?? loadCachedBusinessProfile();
+  const resolvedSemantic = semanticScores ?? cachedSemanticScores?.scores;
   const ids = buildReelsFeed({
     tab: "for-you",
     ads,
@@ -72,6 +148,8 @@ function computeReelsStart(
     rankIndex,
     profile,
     sessionSeed: seed,
+    businessProfile: resolvedBusiness,
+    semanticScores: resolvedSemantic,
   }).map((a) => a.id);
   return { ads, brands, rankIndex, seed, profile, ids };
 }
@@ -79,22 +157,42 @@ function computeReelsStart(
 export function prewarmReels(
   ads: Ad[],
   brands: Brand[],
-  rankIndex: Map<string, AdRankingMeta>
+  rankIndex: Map<string, AdRankingMeta>,
+  businessProfile?: ReelsBusinessProfile | null
 ): void {
   if (typeof window === "undefined" || ads.length === 0) return;
   const prev = prewarmedReelsFeed;
   if (prev && prev.ads === ads && prev.brands === brands && prev.rankIndex === rankIndex) {
     return;
   }
-  const next = computeReelsStart(ads, brands, rankIndex);
+  const resolvedBusiness = businessProfile ?? loadCachedBusinessProfile();
+  const next = computeReelsStart(
+    ads,
+    brands,
+    rankIndex,
+    resolvedBusiness,
+    cachedSemanticScores?.scores
+  );
   prewarmedReelsFeed = next;
   const byId = new Map(ads.map((a) => [a.id, a]));
   const first: Ad[] = [];
-  for (const id of next.ids.slice(0, 4)) {
+  for (const id of next.ids.slice(0, 6)) {
     const a = byId.get(id);
     if (a) first.push(a);
   }
   prewarmReelsStart(first, resolveFastMediaUrl);
+  // Warm semantic DNA scores in the background before the user taps Shorts
+  void fetchSemanticScores(next.profile, resolvedBusiness).then((scores) => {
+    if (Object.keys(scores).length > 0 && prewarmedReelsFeed === next) {
+      prewarmedReelsFeed = computeReelsStart(
+        ads,
+        brands,
+        rankIndex,
+        resolvedBusiness,
+        scores
+      );
+    }
+  });
 }
 
 interface AdReelsViewProps {
@@ -102,6 +200,7 @@ interface AdReelsViewProps {
   brands: Brand[];
   boards: Board[];
   rankIndex: Map<string, AdRankingMeta>;
+  businessProfile?: ReelsBusinessProfile | null;
   isPausedByModal?: boolean;
   onClose: () => void;
   onOpenAd: (ad: Ad) => void;
@@ -378,6 +477,7 @@ const ReelSlide = React.memo(function ReelSlide({
   const [reloadNonce, setReloadNonce] = useState(0);
   const [videoReady, setVideoReady] = useState(false);
   const [isBuffering, setIsBuffering] = useState(false);
+  const [spinnerKey, setSpinnerKey] = useState<string | null>(null);
   const [posterCandidateIdx, setPosterCandidateIdx] = useState(0);
   const [posterLoaded, setPosterLoaded] = useState(false);
   const [isTallMedia, setIsTallMedia] = useState(
@@ -604,6 +704,13 @@ const ReelSlide = React.memo(function ReelSlide({
     };
 
     if (vid.readyState >= 2) {
+      if (!videoReady) {
+        queueMicrotask(() => {
+          setVideoReady(true);
+          setIsBuffering(false);
+          notifyMediaReady();
+        });
+      }
       attemptPlay();
       return cleanupTouchRetry;
     }
@@ -625,8 +732,23 @@ const ReelSlide = React.memo(function ReelSlide({
     isMuted,
     isVideo,
     shouldMountVideo,
+    videoReady,
+    notifyMediaReady,
     onAutoplayMutedFallback,
   ]);
+
+  // 350ms grace timer before showing spinner so fast-starting videos never flash a loader
+  const spinnerEligible =
+    isActive && isVideoSlide && !videoReady && !videoFailed && !isPaused && !isPausedByOverlay;
+  const currentSpinnerId = `${index}:${effectiveVideoUrl}`;
+  useEffect(() => {
+    if (!spinnerEligible) return;
+    const timer = window.setTimeout(() => {
+      setSpinnerKey(currentSpinnerId);
+    }, 350);
+    return () => window.clearTimeout(timer);
+  }, [spinnerEligible, currentSpinnerId]);
+  const showBufferingSpinner = spinnerEligible && spinnerKey === currentSpinnerId;
 
   // Delay playback head reset until swipe transition settles (prevents visual jump mid-swipe)
   useEffect(() => {
@@ -685,6 +807,7 @@ const ReelSlide = React.memo(function ReelSlide({
       lastNetProgressAtRef.current = performance.now();
       const maxRetry = Math.max(0, videoSources.length - 1);
       if (videoRetry < maxRetry) {
+        requestR2Presign([activeMediaUrl, activeSlide?.thumbnail_url, ad.thumbnail_url]);
         setVideoRetry((r) => (r < maxRetry ? r + 1 : r));
       } else {
         try {
@@ -1048,6 +1171,7 @@ const ReelSlide = React.memo(function ReelSlide({
               }
               const maxRetry = Math.max(0, videoSources.length - 1);
               if (videoRetry < maxRetry) {
+                requestR2Presign([activeMediaUrl, activeSlide?.thumbnail_url, ad.thumbnail_url]);
                 setIsBuffering(true);
                 retryTimerRef.current = window.setTimeout(() => {
                   retryTimerRef.current = null;
@@ -1068,7 +1192,7 @@ const ReelSlide = React.memo(function ReelSlide({
                 notifyMediaReady();
               }
             }}
-            className={`relative z-[2] transition-opacity duration-150 ${
+            className={`relative z-[2] ${
               videoReady || !posterLoaded ? "opacity-100" : "opacity-0"
             } ${
               isTallMedia
@@ -1106,8 +1230,8 @@ const ReelSlide = React.memo(function ReelSlide({
           </div>
         )}
 
-        {/* Subtle Buffering Spinner while active video is loading */}
-        {isActive && isVideoSlide && !videoReady && !videoFailed && !isPaused && !isPausedByOverlay && (
+        {/* Subtle Buffering Spinner while active video is loading (after 350ms grace) */}
+        {showBufferingSpinner && (
           <div className="pointer-events-none absolute inset-0 z-[3] flex items-center justify-center">
             <span className="h-8 w-8 animate-spin rounded-full border-2 border-white/25 border-t-white/90" />
           </div>
@@ -1444,6 +1568,7 @@ export function AdReelsView({
   brands,
   boards,
   rankIndex,
+  businessProfile,
   isPausedByModal = false,
   onClose,
   onOpenAd,
@@ -1457,6 +1582,7 @@ export function AdReelsView({
   const [activeTab, setActiveTab] = useState<ReelsTab>("for-you");
   const [activeIndex, setActiveIndex] = useState(0);
   const [activeReadyIdx, setActiveReadyIdx] = useState<number>(-1);
+  const [readySlides, setReadySlides] = useState<Set<number>>(() => new Set());
   const [isConstrained] = useState<boolean>(() => isConstrainedNetwork());
   const [isMuted, setIsMuted] = useState(false);
   const [autoplayMutedFallback, setAutoplayMutedFallback] = useState(false);
@@ -1470,6 +1596,7 @@ export function AdReelsView({
 
   const sessionSeenIdsRef = useRef<Set<string>>(new Set());
   const swipesSinceRerankRef = useRef(0);
+  const interactionsSinceSemanticRef = useRef(0);
   const rerankTimerRef = useRef<number | null>(null);
   const dwellFlushTimerRef = useRef<number | null>(null);
   const dwellStartRef = useRef<number>(0);
@@ -1487,6 +1614,14 @@ export function AdReelsView({
 
   const adsById = useMemo(() => new Map(ads.map((a) => [a.id, a])), [ads]);
 
+  const resolvedBusinessProfile = useMemo(
+    () => businessProfile ?? loadCachedBusinessProfile(),
+    [businessProfile]
+  );
+  const semanticScoresRef = useRef<Record<string, number>>(
+    cachedSemanticScores?.scores ?? {}
+  );
+
   const [{ initialProfile, initialIds, initialSeed }] = useState(() => {
     // Reuse the feed the app prewarmed while idle (same inputs only), so the
     // first slides are exactly the ones whose videos are already loading.
@@ -1498,17 +1633,14 @@ export function AdReelsView({
       cached.brands === brands &&
       cached.rankIndex === rankIndex
         ? cached
-        : computeReelsStart(ads, brands, rankIndex);
+        : computeReelsStart(
+            ads,
+            brands,
+            rankIndex,
+            businessProfile ?? loadCachedBusinessProfile(),
+            cachedSemanticScores?.scores
+          );
     const { seed, profile, ids } = start;
-    // Kick off presigning for the first slides during the very first render, so
-    // the first video starts on a direct R2 URL instead of waiting for an effect.
-    const byId = new Map(ads.map((a) => [a.id, a]));
-    const firstUrls: Array<string | null | undefined> = [];
-    for (const id of ids.slice(0, 30)) {
-      const a = byId.get(id);
-      if (a) firstUrls.push(a.media_url, a.thumbnail_url, a.fallback_image_url);
-    }
-    requestR2Presign(firstUrls);
     return { initialProfile: profile, initialIds: ids, initialSeed: seed };
   });
 
@@ -1694,11 +1826,42 @@ export function AdReelsView({
           profile: nextProfile,
           sessionSeed: sessionSeedRef.current,
           sessionSeenIds: sessionSeenIdsRef.current,
+          businessProfile: resolvedBusinessProfile,
+          semanticScores: semanticScoresRef.current,
         });
         applyFeedOrder(reranked.map((a) => a.id));
       }
+
+      if (type !== "skip") {
+        interactionsSinceSemanticRef.current += 1;
+        if (type === "like" || type === "save" || interactionsSinceSemanticRef.current >= 6) {
+          interactionsSinceSemanticRef.current = 0;
+          void fetchSemanticScores(nextProfile, resolvedBusinessProfile, true).then(
+            (scores) => {
+              if (Object.keys(scores).length > 0) {
+                semanticScoresRef.current = scores;
+                if (activeTab === "for-you") {
+                  const reranked = rerankUpcomingReels({
+                    currentFeed: feedAdsRef.current,
+                    currentIndex: prevIndexRef.current,
+                    tab: activeTab,
+                    brands,
+                    rankIndex,
+                    profile: tasteProfileRef.current,
+                    sessionSeed: sessionSeedRef.current,
+                    sessionSeenIds: sessionSeenIdsRef.current,
+                    businessProfile: resolvedBusinessProfile,
+                    semanticScores: scores,
+                  });
+                  applyFeedOrder(reranked.map((a) => a.id));
+                }
+              }
+            }
+          );
+        }
+      }
     },
-    [activeTab, brandById, brands, rankIndex, applyFeedOrder]
+    [activeTab, brandById, brands, rankIndex, applyFeedOrder, resolvedBusinessProfile]
   );
 
   const scheduleUpcomingRerank = useCallback(
@@ -1719,13 +1882,44 @@ export function AdReelsView({
             profile,
             sessionSeed: sessionSeedRef.current,
             sessionSeenIds: sessionSeenIdsRef.current,
+            businessProfile: resolvedBusinessProfile,
+            semanticScores: semanticScoresRef.current,
           });
           applyFeedOrder(reranked.map((a) => a.id));
         });
       }, 1400);
     },
-    [activeTab, brands, rankIndex, applyFeedOrder]
+    [activeTab, brands, rankIndex, applyFeedOrder, resolvedBusinessProfile]
   );
+
+  // Ensure semantic DNA scores are loaded/fresh when Shorts opens
+  useEffect(() => {
+    let active = true;
+    void fetchSemanticScores(tasteProfileRef.current, resolvedBusinessProfile).then(
+      (scores) => {
+        if (!active || Object.keys(scores).length === 0) return;
+        semanticScoresRef.current = scores;
+        if (activeTab === "for-you") {
+          const reranked = rerankUpcomingReels({
+            currentFeed: feedAdsRef.current,
+            currentIndex: prevIndexRef.current,
+            tab: activeTab,
+            brands,
+            rankIndex,
+            profile: tasteProfileRef.current,
+            sessionSeed: sessionSeedRef.current,
+            sessionSeenIds: sessionSeenIdsRef.current,
+            businessProfile: resolvedBusinessProfile,
+            semanticScores: scores,
+          });
+          applyFeedOrder(reranked.map((a) => a.id));
+        }
+      }
+    );
+    return () => {
+      active = false;
+    };
+  }, [activeTab, applyFeedOrder, brands, rankIndex, resolvedBusinessProfile]);
 
   useEffect(() => {
     return () => {
@@ -1842,6 +2036,8 @@ export function AdReelsView({
         profile: tasteProfileRef.current,
         sessionSeed: sessionSeedRef.current,
         sessionSeenIds: sessionSeenIdsRef.current,
+        businessProfile: resolvedBusinessProfile,
+        semanticScores: semanticScoresRef.current,
       });
 
       setActiveTab(tab);
@@ -1861,7 +2057,7 @@ export function AdReelsView({
         scrollContainerRef.current.scrollTo({ top: 0, behavior: "auto" });
       }
     },
-    [activeTab, ads, brands, rankIndex, flushDwellForIndex]
+    [activeTab, ads, brands, rankIndex, flushDwellForIndex, resolvedBusinessProfile]
   );
 
   // Switch iOS/mobile browser top status bar (theme-color + html/body bg) to sleek dark gray while Reels is open.
@@ -1937,8 +2133,7 @@ export function AdReelsView({
     [flushDwellForIndex]
   );
 
-  // Re-render slides when a presign batch lands — but never mid-swipe: any React
-  // commit during iOS momentum scrolling can make the snap container jump back.
+  // Re-render slides only if a fallback presign actually succeeded — never mid-swipe.
   useEffect(() => {
     let pending = false;
     const flush = () => {
@@ -1959,26 +2154,11 @@ export function AdReelsView({
     };
   }, []);
 
-  // Batch-presign upcoming R2 video + poster URLs (0 redirects, direct Cloudflare R2 streaming)
-  useEffect(() => {
-    const start = Math.max(0, activeIndex - 1);
-    const end = Math.min(feedAds.length, activeIndex + 30);
-    const urls: Array<string | null | undefined> = [];
-    for (let i = start; i < end; i++) {
-      const item = feedAds[i];
-      if (!item) continue;
-      urls.push(item.media_url, item.thumbnail_url, item.fallback_image_url);
-      if (Array.isArray(item.carousel_cards)) {
-        for (const c of item.carousel_cards) urls.push(c.media_url, c.thumbnail_url);
-      }
-    }
-    requestR2Presign(urls);
-  }, [feedAds, activeIndex]);
-
   const hasSlides = feedAds.length > 0;
 
-  // Passive scroll sync. The active index is committed ONLY once the swipe has
-  // settled on a snap point and the finger is up — no React work mid-gesture.
+  // Passive scroll sync + zero-latency imperative playback on swipe settle.
+  // The active index is committed ONLY once the swipe settles, while the incoming
+  // video begins playing imperatively at >84% snap with zero React lag.
   useEffect(() => {
     const root = scrollContainerRef.current;
     if (!root) return;
@@ -1988,15 +2168,40 @@ export function AdReelsView({
     let settleAttempts = 0;
     let touching = false;
 
-    const silenceDepartingSlide = (exactIdx: number) => {
+    const handleSwipePlayback = (exactIdx: number) => {
       const curIdx = prevIndexRef.current;
-      if (Math.abs(exactIdx - curIdx) <= 0.35) return;
-      const departingVideo = root.querySelector<HTMLVideoElement>(
-        `[data-reel-index="${curIdx}"] video`
-      );
-      if (departingVideo && (!departingVideo.muted || !departingVideo.paused)) {
-        departingVideo.muted = true;
-        departingVideo.pause();
+      if (Math.abs(exactIdx - curIdx) > 0.25) {
+        const departingVideo = root.querySelector<HTMLVideoElement>(
+          `[data-reel-index="${curIdx}"] video`
+        );
+        if (departingVideo && (!departingVideo.muted || !departingVideo.paused)) {
+          departingVideo.muted = true;
+          departingVideo.pause();
+        }
+      }
+
+      const nearestIdx = Math.round(exactIdx);
+      if (
+        nearestIdx !== curIdx &&
+        Math.abs(exactIdx - nearestIdx) < 0.16 &&
+        !isPausedRef.current
+      ) {
+        const incomingVid = root.querySelector<HTMLVideoElement>(
+          `[data-reel-index="${nearestIdx}"] video`
+        );
+        if (incomingVid && incomingVid.readyState >= 2 && incomingVid.paused) {
+          incomingVid.muted = isMutedRef.current;
+          const p = incomingVid.play();
+          if (p && typeof p.catch === "function") {
+            p.catch((err: unknown) => {
+              const name = (err as { name?: string })?.name;
+              if (name === "NotAllowedError" && !incomingVid.muted) {
+                incomingVid.muted = true;
+                incomingVid.play().catch(() => {});
+              }
+            });
+          }
+        }
       }
     };
 
@@ -2007,10 +2212,10 @@ export function AdReelsView({
       const exactIdx = root.scrollTop / slideHeight;
       const nearestIdx = Math.round(exactIdx);
       if (touching) return; // touchend will re-arm the settle check
-      if (Math.abs(exactIdx - nearestIdx) > 0.04 && settleAttempts < 15) {
+      if (Math.abs(exactIdx - nearestIdx) > 0.04 && settleAttempts < 10) {
         // Still gliding into the snap point; check again shortly.
         settleAttempts++;
-        settleTimer = window.setTimeout(trySettle, 60);
+        settleTimer = window.setTimeout(trySettle, 45);
         return;
       }
       settleAttempts = 0;
@@ -2035,10 +2240,10 @@ export function AdReelsView({
         rafId = window.requestAnimationFrame(() => {
           rafId = null;
           const slideHeight = root.clientHeight;
-          if (slideHeight > 0) silenceDepartingSlide(root.scrollTop / slideHeight);
+          if (slideHeight > 0) handleSwipePlayback(root.scrollTop / slideHeight);
         });
       }
-      armSettle(110);
+      armSettle(65);
     };
 
     const handleTouchStart = () => {
@@ -2046,7 +2251,7 @@ export function AdReelsView({
     };
     const handleTouchEnd = () => {
       touching = false;
-      if (isScrollingRef.current) armSettle(110);
+      if (isScrollingRef.current) armSettle(65);
     };
 
     root.addEventListener("scroll", handleScroll, { passive: true });
@@ -2066,19 +2271,24 @@ export function AdReelsView({
     };
   }, [commitSlideTransition, hasSlides]);
 
-  // Safety timeout: unlock +1 preloading even if a slow/stalled active video takes >900ms
+  // Preload upcoming posters immediately on slide change
+  useEffect(() => {
+    preloadReelsWindow(feedAds, activeIndex, 8, 0, resolveFastMediaUrl);
+  }, [feedAds, activeIndex]);
+
+  // Safety timeout: unlock +2/+3/<video> edge-warming even if active video takes >450ms
   useEffect(() => {
     const targetIdx = activeIndex;
     const timer = window.setTimeout(() => {
       setActiveReadyIdx((prev) => (prev === targetIdx ? prev : targetIdx));
-    }, 900);
+    }, 450);
     return () => window.clearTimeout(timer);
   }, [activeIndex]);
 
-  // Priority-gated background preloading: runs ONLY after active slide has its first frame
+  // Priority-gated background video edge-warming once active slide has first frame
   useEffect(() => {
     if (activeReadyIdx !== activeIndex) return;
-    preloadReelsWindow(feedAds, activeIndex, 6, 2, resolveFastMediaUrl);
+    preloadReelsWindow(feedAds, activeIndex, 8, 3, resolveFastMediaUrl);
   }, [feedAds, activeIndex, activeReadyIdx]);
 
   const handleTogglePlayPause = useCallback(() => {
@@ -2092,6 +2302,17 @@ export function AdReelsView({
   }, []);
 
   const handleSlideReady = useCallback((idx: number) => {
+    setReadySlides((prev) => {
+      if (prev.has(idx)) return prev;
+      const next = new Set<number>();
+      for (const existing of prev) {
+        if (existing >= idx - 2 && existing <= idx + 4) {
+          next.add(existing);
+        }
+      }
+      next.add(idx);
+      return next;
+    });
     const cur = prevIndexRef.current;
     if (idx === cur) {
       setActiveReadyIdx((prev) => (prev === idx ? prev : idx));
@@ -2346,7 +2567,7 @@ export function AdReelsView({
               // Snap wrappers are keyed by POSITION, never by ad: a rerank or removal
               // only swaps the contents, the DOM nodes never move. Moving snap
               // targets makes iOS re-snap to a stale index (the "jumps back up" bug).
-              if (delta < -2 || delta > 3) {
+              if (delta < -2 || delta > 4) {
                 // Same element type as the mounted branch below, so React reuses
                 // the DOM node instead of replacing the snap target.
                 return (
@@ -2357,19 +2578,31 @@ export function AdReelsView({
                   />
                 );
               }
-              // Only the active and the next slide hold a <video> (and a socket).
-              const shouldMountVideo = delta === 0 || delta === 1;
-              const preloadMode: "auto" | "metadata" | "none" =
-                delta === 0
+              // Mount 5 <video> slots on good networks (-1..+3) so 3+ consecutive swipes
+              // play from already-decoded frames with 0ms loading.
+              const shouldMountVideo = isConstrained
+                ? delta === 0 || delta === 1
+                : delta >= -1 && delta <= 3;
+              const activeDecoded =
+                readySlides.has(activeIndex) || activeReadyIdx === activeIndex;
+              const next1Decoded = readySlides.has(activeIndex + 1);
+              const preloadMode: "auto" | "metadata" | "none" = isConstrained
+                ? delta === 0
                   ? "auto"
-                  : delta === 1
-                    ? // TikTok-style: buffer the next video right away on good networks
-                      !isConstrained
+                  : "metadata"
+                : delta === 0 || delta === 1
+                  ? "auto"
+                  : delta === 2
+                    ? activeDecoded
                       ? "auto"
                       : "metadata"
-                    : delta === -1
-                      ? "metadata"
-                      : "none";
+                    : delta === 3
+                      ? activeDecoded && next1Decoded
+                        ? "auto"
+                        : "metadata"
+                      : delta === -1
+                        ? "metadata"
+                        : "none";
               return (
               <div
                 key={idx}

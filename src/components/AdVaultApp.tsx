@@ -44,7 +44,11 @@ import {
   selectTrendingAds,
   type AdFilters,
 } from "@/lib/ad-filters";
-import { isReelEligibleAd } from "@/lib/reels-algorithm";
+import {
+  isReelEligibleAd,
+  loadCachedBusinessProfile,
+  type ReelsBusinessProfile,
+} from "@/lib/reels-algorithm";
 import {
   canMoveFolder,
   DEFAULT_LIKES_FOLDER,
@@ -140,6 +144,9 @@ export function AdVaultApp({ initialStatus }: AdVaultAppProps) {
     avatarUrl: null,
     initials: "",
   });
+  const [businessProfile, setBusinessProfile] = useState<ReelsBusinessProfile | null>(() =>
+    loadCachedBusinessProfile()
+  );
   const [shareTarget, setShareTarget] = useState<{ ad?: Ad; brand?: Brand } | null>(null);
   const [selectedShopId, setSelectedShopId] = useState<string | null>(null);
   const shopReturnOriginRef = useRef<{
@@ -513,6 +520,35 @@ export function AdVaultApp({ initialStatus }: AdVaultAppProps) {
 
     return () => {
       cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    fetch("/api/profile", { cache: "no-store" })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: { ok?: boolean; profile?: ReelsBusinessProfile } | null) => {
+        if (!active || !data?.ok || !data.profile) return;
+        const nextBiz: ReelsBusinessProfile = {
+          company: data.profile.company || "",
+          role: data.profile.role || "",
+          business_niche: data.profile.business_niche || "",
+          business_description: data.profile.business_description || "",
+          preferred_formats: Array.isArray(data.profile.preferred_formats)
+            ? data.profile.preferred_formats
+            : [],
+          default_market: data.profile.default_market || "ALL",
+        };
+        setBusinessProfile(nextBiz);
+        try {
+          localStorage.setItem("flake_business_profile_v1", JSON.stringify(nextBiz));
+        } catch {
+          // ignore storage restrictions
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
     };
   }, []);
 
@@ -1604,7 +1640,7 @@ export function AdVaultApp({ initialStatus }: AdVaultAppProps) {
           requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
         }
       ).requestIdleCallback;
-      const run = () => prewarmReels(reelsAds, brands, adRankIndex);
+      const run = () => prewarmReels(reelsAds, brands, adRankIndex, businessProfile);
       if (typeof ric === "function") idleHandle = ric(run, { timeout: 3000 });
       else run();
     }, 1500);
@@ -1615,7 +1651,7 @@ export function AdVaultApp({ initialStatus }: AdVaultAppProps) {
       ).cancelIdleCallback;
       if (idleHandle !== null && typeof cic === "function") cic(idleHandle);
     };
-  }, [reelsOpen, reelsAds, brands, adRankIndex]);
+  }, [reelsOpen, reelsAds, brands, adRankIndex, businessProfile]);
   const dkAdsCount = useMemo(
     () => paidAds.filter((a) => a.market === "DK").length,
     [paidAds]
@@ -2736,6 +2772,7 @@ export function AdVaultApp({ initialStatus }: AdVaultAppProps) {
           brands={brands}
           boards={boards}
           rankIndex={adRankIndex}
+          businessProfile={businessProfile}
           isPausedByModal={Boolean(activeAdId) || Boolean(shareTarget)}
           onClose={() => setReelsOpen(false)}
           onOpenAd={handleOpenAd}

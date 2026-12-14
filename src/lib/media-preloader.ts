@@ -11,15 +11,15 @@ import type { Ad } from "./types";
 const preloadedImages = new Set<string>();
 const imageQueue: string[] = [];
 let activeImages = 0;
-const MAX_CONCURRENT_IMAGES = 2;
+const MAX_CONCURRENT_IMAGES = 4;
 
 const preloadedVideos = new Set<string>();
-const videoQueue: Array<{ url: string; bytes: number }> = [];
+const videoQueue: Array<{ url: string; bytes: number; priority: boolean }> = [];
 let activeVideos = 0;
-const MAX_CONCURRENT_VIDEOS = 1;
+const MAX_CONCURRENT_VIDEOS = 3;
 
 const DEFAULT_VIDEO_PREFETCH_BYTES = 262_144; // 256KB for grid cards
-const REELS_VIDEO_PREFETCH_BYTES = 786_432; // ~3.5s at 1.7 Mbps: moov atom + first seconds
+const REELS_VIDEO_PREFETCH_BYTES = 1_048_576; // 1MB: moov atom + opening seconds & Cloudflare POP edge warm
 
 interface NetworkConnectionLike {
   saveData?: boolean;
@@ -85,11 +85,11 @@ function drainVideoQueue(): void {
   while (activeVideos < MAX_CONCURRENT_VIDEOS && videoQueue.length > 0) {
     const job = videoQueue.shift()!;
     activeVideos++;
-    scheduleIdle(() => {
+    const startFetch = () => {
       const controller = new AbortController();
-      const timeout = window.setTimeout(() => controller.abort(), 5000);
+      const timeout = window.setTimeout(() => controller.abort(), 8000);
       const rangeEnd = Math.max(65_535, job.bytes - 1);
-      // Warm opening segment (moov atom + opening GOP) into HTTP cache
+      // Warm opening segment (moov atom + opening GOP) into HTTP & CDN edge cache
       fetch(job.url, {
         headers: { Range: `bytes=0-${rangeEnd}` },
         signal: controller.signal,
@@ -104,7 +104,12 @@ function drainVideoQueue(): void {
           activeVideos = Math.max(0, activeVideos - 1);
           drainVideoQueue();
         });
-    });
+    };
+    if (job.priority) {
+      startFetch();
+    } else {
+      scheduleIdle(startFetch);
+    }
   }
 }
 
@@ -117,9 +122,9 @@ export function preloadVideo(
   if (!/\.(mp4|webm|mov|m4v)(\?|$)/i.test(url)) return;
   if (preloadedVideos.has(url)) return;
   preloadedVideos.add(url);
-  if (videoQueue.length > 16) videoQueue.splice(0, videoQueue.length - 16);
-  if (priority) videoQueue.unshift({ url, bytes });
-  else videoQueue.push({ url, bytes });
+  if (videoQueue.length > 20) videoQueue.splice(0, videoQueue.length - 20);
+  if (priority) videoQueue.unshift({ url, bytes, priority: true });
+  else videoQueue.push({ url, bytes, priority: false });
   drainVideoQueue();
 }
 
@@ -144,23 +149,23 @@ export function prewarmReelsStart(
   if (typeof window === "undefined" || ads.length === 0) return;
   const constrained = isConstrainedNetwork();
   let warmedVideos = 0;
-  for (let i = 0; i < Math.min(ads.length, 4); i++) {
+  for (let i = 0; i < Math.min(ads.length, 6); i++) {
     const ad = ads[i];
     preloadImage(
       resolveUrl(ad.thumbnail_url || ad.fallback_image_url) || undefined,
-      i < 2
+      i < 3
     );
-    if (ad.brand_logo_url) preloadImage(ad.brand_logo_url);
-    if (constrained || warmedVideos >= 2) continue;
+    if (ad.brand_logo_url) preloadImage(ad.brand_logo_url, i < 3);
+    if (constrained || warmedVideos >= 4) continue;
     const firstSlideUrl =
       Array.isArray(ad.carousel_cards) && ad.carousel_cards.length >= 2
         ? ad.carousel_cards[0]?.media_url
         : ad.media_url;
     if (firstSlideUrl && /\.(mp4|webm|mov|m4v)(\?|$)/i.test(firstSlideUrl)) {
-      // First video gets ~7s, the second ~3.5s
       preloadVideo(
         resolveUrl(firstSlideUrl) || firstSlideUrl,
-        warmedVideos === 0 ? REELS_VIDEO_PREFETCH_BYTES * 2 : REELS_VIDEO_PREFETCH_BYTES
+        warmedVideos === 0 ? 1_572_864 : REELS_VIDEO_PREFETCH_BYTES,
+        true
       );
       warmedVideos++;
     }
@@ -206,8 +211,8 @@ export function preloadFeedWindow(
 export function preloadReelsWindow(
   ads: Ad[],
   activeIndex: number,
-  posterLookahead = 3,
-  videoRangeLookahead = 0,
+  posterLookahead = 8,
+  videoRangeLookahead = 3,
   resolveUrl: (url?: string | null) => string | null | undefined = (u) => u
 ): void {
   if (typeof window === "undefined" || ads.length === 0) return;
@@ -220,8 +225,7 @@ export function preloadReelsWindow(
       ad.thumbnail_url ||
       ad.fallback_image_url ||
       (ad.media_type !== "video" ? ad.media_url : null);
-    // Preload the exact URL the slide will render (e.g. presigned R2), or the
-    // browser cache never gets a hit and we pay for the image twice.
+    // Preload the exact URL the slide will render, or the browser cache misses.
     preloadImage(resolveUrl(poster), true);
     if (ad.brand_logo_url) {
       preloadImage(ad.brand_logo_url);
@@ -231,10 +235,10 @@ export function preloadReelsWindow(
   // Skip Range video prefetch entirely on Data Saver / 2G connections
   if (isConstrainedNetwork() || videoRangeLookahead <= 0) return;
 
-  // Warm the opening segment just beyond the mounted `<video>` slides (+2..)
+  // Warm the opening segment just beyond the mounted `<video>` window ([-1..+3] -> +4..)
   let warmedVideos = 0;
-  const videoStart = Math.max(0, activeIndex + 2);
-  const videoEnd = Math.min(ads.length, activeIndex + 10);
+  const videoStart = Math.max(0, activeIndex + 4);
+  const videoEnd = Math.min(ads.length, activeIndex + 12);
   for (let i = videoStart; i < videoEnd && warmedVideos < videoRangeLookahead; i++) {
     const ad = ads[i];
     const firstSlideUrl =
