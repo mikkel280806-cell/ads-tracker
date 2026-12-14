@@ -997,48 +997,19 @@ export function AdDetailSheet({
                 </button>
               )}
 
-              {ad.source_url && (
-                <button
-                  type="button"
-                  onClick={() => copyText("link", ad.source_url || "")}
-                  title="Kopiér annonce-link"
-                  className="flex h-8 w-8 items-center justify-center rounded-lg text-[#475569] transition-colors hover:bg-[#F3F5F9] hover:text-[#0F172A]"
-                >
-                  {copiedKey === "link" ? (
-                    <Check className="h-3.5 w-3.5 text-[#16A34A]" />
-                  ) : (
-                    <Link2 className="h-3.5 w-3.5" />
-                  )}
-                </button>
-              )}
-
-              {activePrimaryText && (
-                <button
-                  type="button"
-                  onClick={() => copyText("copy_top", activePrimaryText)}
-                  title="Kopiér annoncetekst"
-                  className="flex h-8 w-8 items-center justify-center rounded-lg text-[#475569] transition-colors hover:bg-[#F3F5F9] hover:text-[#0F172A]"
-                >
-                  {copiedKey === "copy_top" ? (
-                    <Check className="h-3.5 w-3.5 text-[#16A34A]" />
-                  ) : (
-                    <Copy className="h-3.5 w-3.5" />
-                  )}
-                </button>
-              )}
-
-              {downloadUrl && (
-                <a
-                  href={downloadUrl}
-                  target="_blank"
-                  rel="noreferrer"
-                  download
-                  title="Download medie"
-                  className="flex h-8 w-8 items-center justify-center rounded-lg text-[#475569] transition-colors hover:bg-[#F3F5F9] hover:text-[#0F172A]"
-                >
-                  <Download className="h-3.5 w-3.5" />
-                </a>
-              )}
+              <button
+                type="button"
+                onClick={() => copyText("flake_id", ad.id)}
+                title="Kopiér Flake annonce-ID"
+                aria-label="Kopiér Flake annonce-ID"
+                className="flex h-8 w-8 items-center justify-center rounded-lg text-[#475569] transition-colors hover:bg-[#F3F5F9] hover:text-[#0F172A]"
+              >
+                {copiedKey === "flake_id" ? (
+                  <Check className="h-3.5 w-3.5 text-[#16A34A]" />
+                ) : (
+                  <Link2 className="h-3.5 w-3.5" />
+                )}
+              </button>
 
               <button
                 type="button"
@@ -1695,12 +1666,7 @@ export function AdDetailSheet({
               >
                 <Sparkle className="h-3.5 w-3.5 shrink-0" />
                 <span>AI Analysis</span>
-                {ad.ai_analysis ? (
-                  <span
-                    className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#0027eb]"
-                    aria-label="Analyseret"
-                  />
-                ) : (
+                {!ad.ai_analysis && (
                   <span className="rounded-md bg-[#0027eb]/[0.08] px-1.5 py-0.5 text-[10px] font-semibold leading-none text-[#0027eb]">
                     New
                   </span>
