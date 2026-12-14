@@ -147,8 +147,6 @@ export function prewarmReelsStart(
   resolveUrl: (url?: string | null) => string | null | undefined = (u) => u
 ): void {
   if (typeof window === "undefined" || ads.length === 0) return;
-  const constrained = isConstrainedNetwork();
-  let warmedVideos = 0;
   for (let i = 0; i < Math.min(ads.length, 6); i++) {
     const ad = ads[i];
     preloadImage(
@@ -156,19 +154,6 @@ export function prewarmReelsStart(
       i < 3
     );
     if (ad.brand_logo_url) preloadImage(ad.brand_logo_url, i < 3);
-    if (constrained || warmedVideos >= 4) continue;
-    const firstSlideUrl =
-      Array.isArray(ad.carousel_cards) && ad.carousel_cards.length >= 2
-        ? ad.carousel_cards[0]?.media_url
-        : ad.media_url;
-    if (firstSlideUrl && /\.(mp4|webm|mov|m4v)(\?|$)/i.test(firstSlideUrl)) {
-      preloadVideo(
-        resolveUrl(firstSlideUrl) || firstSlideUrl,
-        warmedVideos === 0 ? 1_572_864 : REELS_VIDEO_PREFETCH_BYTES,
-        true
-      );
-      warmedVideos++;
-    }
   }
 }
 

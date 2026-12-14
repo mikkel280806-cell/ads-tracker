@@ -29,7 +29,7 @@ import {
   StickyNote,
   Trash2,
   Upload,
-  Sparkles,
+  Sparkle,
   Users,
   VolumeX,
   X,
@@ -1693,7 +1693,7 @@ export function AdDetailSheet({
                     : "border-transparent text-[#64748B] hover:text-[#0F172A]"
                 }`}
               >
-                <Sparkles className="h-3.5 w-3.5 shrink-0" />
+                <Sparkle className="h-3.5 w-3.5 shrink-0" />
                 <span>AI Analysis</span>
                 {ad.ai_analysis ? (
                   <span

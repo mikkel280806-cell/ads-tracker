@@ -15,7 +15,7 @@ import {
   Play,
   Plus,
   Send,
-  Sparkles,
+  Sparkle,
   Volume2,
   VolumeX,
   X,
@@ -26,6 +26,15 @@ import {
   prewarmReelsStart,
   preloadReelsWindow,
 } from "@/lib/media-preloader";
+import { rewriteLegacyMediaHost } from "@/lib/media-host";
+import {
+  abortVideoBufferFetch,
+  clearReelsVideoBuffer,
+  getBufferedVideoUrl,
+  prewarmReelsVideoBlobs,
+  subscribeVideoBuffer,
+  syncReelsVideoBuffer,
+} from "@/lib/reels-video-buffer";
 import {
   buildReelsFeed,
   isAdAllowedInReelsTab,
@@ -181,6 +190,16 @@ export function prewarmReels(
     if (a) first.push(a);
   }
   prewarmReelsStart(first, resolveFastMediaUrl);
+  const prewarmVideoUrls = first
+    .map((a) => {
+      const raw =
+        Array.isArray(a.carousel_cards) && a.carousel_cards.length >= 2
+          ? a.carousel_cards[0]?.media_url
+          : a.media_url;
+      return resolveFastMediaUrl(raw);
+    })
+    .filter((u): u is string => Boolean(u));
+  prewarmReelsVideoBlobs(prewarmVideoUrls);
   // Warm semantic DNA scores in the background before the user taps Shorts
   void fetchSemanticScores(next.profile, resolvedBusiness).then((scores) => {
     if (Object.keys(scores).length > 0 && prewarmedReelsFeed === next) {
@@ -346,26 +365,41 @@ function requestR2Presign(urls: Array<string | null | undefined>): void {
  */
 function resolveFastMediaUrl(url?: string | null): string | null {
   const clean = (url || "").trim();
-  return clean || null;
+  return clean ? rewriteLegacyMediaHost(clean) : null;
 }
 
-function buildVideoSources(mediaUrl: string, nonce: number): string[] {
+function getSlideVideoUrl(ad?: Ad | null): string {
+  if (!ad) return "";
+  const raw =
+    Array.isArray(ad.carousel_cards) && ad.carousel_cards.length >= 2
+      ? ad.carousel_cards[0]?.media_url
+      : ad.media_url;
+  return resolveFastMediaUrl(raw) || "";
+}
+
+function buildVideoSources(
+  mediaUrl: string,
+  nonce: number,
+  bufferedBlobUrl?: string | null
+): string[] {
   const list: string[] = [];
   const push = (u?: string | null) => {
     if (u && !list.includes(u)) list.push(u);
   };
-  const presigned = getCachedDirectR2Url(mediaUrl);
-  const isR2 = Boolean(extractR2KeyFromUrl(mediaUrl));
+  const canonicalUrl = resolveFastMediaUrl(mediaUrl) || mediaUrl;
+  const presigned = getCachedDirectR2Url(canonicalUrl);
+  const isR2 = Boolean(extractR2KeyFromUrl(canonicalUrl));
   const bust = (u: string) =>
     nonce > 0 ? `${u}${u.includes("?") ? "&" : "?"}r=${nonce}` : u;
-  // Public URL first: instant (no presign wait) and cacheable across sessions.
-  // The presigned URL lives on a DIFFERENT host, so if the public host is slow
-  // or throttled, the fallback doesn't share its busy connection pool.
-  push(bust(mediaUrl));
+  // 1. RAM blob URL first (0ms network, instant AVPlayer decode on iOS Safari)
+  if (bufferedBlobUrl && nonce === 0) {
+    push(bufferedBlobUrl);
+  }
+  // 2. Cloudflare-cached media.tryflake.com URL
+  push(bust(canonicalUrl));
+  // 3. Presigned R2 fallback on separate host
   push(presigned);
-  // Redirect route only helps when the server can presign; otherwise it just
-  // bounces to the same public URL with an extra round-trip.
-  if (isR2 && !r2PresignDisabled) push(toR2MediaProxyUrl(mediaUrl, nonce));
+  if (isR2 && !r2PresignDisabled) push(toR2MediaProxyUrl(canonicalUrl, nonce));
   return list;
 }
 
@@ -428,6 +462,7 @@ interface ReelSlideProps {
   isActive: boolean;
   shouldMountVideo: boolean;
   preloadMode: "auto" | "metadata" | "none";
+  bufferedBlobUrl?: string | null;
   signedVersion: number;
   isMuted: boolean;
   isPaused: boolean;
@@ -454,6 +489,7 @@ const ReelSlide = React.memo(function ReelSlide({
   isActive,
   shouldMountVideo,
   preloadMode,
+  bufferedBlobUrl,
   signedVersion,
   isMuted,
   isPaused,
@@ -583,9 +619,9 @@ const ReelSlide = React.memo(function ReelSlide({
   const videoSources = useMemo(
     () =>
       gateOpen && activeMediaUrl && isVideoSlide
-        ? buildVideoSources(activeMediaUrl, reloadNonce)
+        ? buildVideoSources(activeMediaUrl, reloadNonce, bufferedBlobUrl)
         : [],
-    [gateOpen, activeMediaUrl, isVideoSlide, reloadNonce]
+    [gateOpen, activeMediaUrl, isVideoSlide, reloadNonce, bufferedBlobUrl]
   );
   const effectiveVideoUrl =
     videoSources[Math.min(videoRetry, Math.max(0, videoSources.length - 1))] || "";
@@ -732,7 +768,6 @@ const ReelSlide = React.memo(function ReelSlide({
     isMuted,
     isVideo,
     shouldMountVideo,
-    videoReady,
     notifyMediaReady,
     onAutoplayMutedFallback,
   ]);
@@ -1108,7 +1143,9 @@ const ReelSlide = React.memo(function ReelSlide({
                 ? "pointer-events-none absolute inset-0 z-[1] m-auto"
                 : "relative z-[1]"
             } ${
-              posterLoaded ? "opacity-100" : "opacity-0"
+              posterLoaded && !(videoReady && isVideo && shouldMountVideo)
+                ? "opacity-100"
+                : "opacity-0"
             } transition-opacity duration-150 ${
               isTallMedia
                 ? "h-full w-full object-cover"
@@ -1439,7 +1476,7 @@ const ReelSlide = React.memo(function ReelSlide({
               isActive ? "bg-white/[0.15] backdrop-blur-xl" : "bg-black/40"
             }`}
           >
-            <Sparkles className="h-3.5 w-3.5 shrink-0 text-[#93ADFF]" />
+            <Sparkle className="h-3.5 w-3.5 shrink-0 text-[#93ADFF]" />
             <span className="truncate text-[12.5px] font-semibold text-white">
               Why this ad worked
             </span>
@@ -1587,6 +1624,7 @@ export function AdReelsView({
   const [isMuted, setIsMuted] = useState(false);
   const [autoplayMutedFallback, setAutoplayMutedFallback] = useState(false);
   const [signedVersion, setSignedVersion] = useState(0);
+  const [bufferVersion, setBufferVersion] = useState(0);
   const [isPaused, setIsPaused] = useState(false);
   const [isFastForwardOverlay, setIsFastForwardOverlay] = useState(false);
   const [folderSheetAdId, setFolderSheetAdId] = useState<string | null>(null);
@@ -1606,6 +1644,7 @@ export function AdReelsView({
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const isScrollingRef = useRef(false);
   const flushPresignRef = useRef<(() => void) | null>(null);
+  const flushBufferRef = useRef<(() => void) | null>(null);
 
   const brandById = useMemo(
     () => new Map(brands.map((b) => [b.id, b])),
@@ -1786,6 +1825,7 @@ export function AdReelsView({
   useEffect(() => {
     return () => {
       releaseAllVideos();
+      clearReelsVideoBuffer();
     };
   }, [releaseAllVideos]);
 
@@ -2016,6 +2056,7 @@ export function AdReelsView({
   const handleSafeClose = useCallback(() => {
     flushDwellForIndex(prevIndexRef.current, true);
     releaseAllVideos();
+    clearReelsVideoBuffer();
     onClose();
   }, [flushDwellForIndex, onClose, releaseAllVideos]);
 
@@ -2116,6 +2157,7 @@ export function AdReelsView({
         Math.min(feedAdsRef.current.length - 1, nextIdx)
       );
       if (clamped === prevIndexRef.current) return;
+      abortVideoBufferFetch(getSlideVideoUrl(feedAdsRef.current[clamped]));
       flushDwellForIndex(prevIndexRef.current);
       prevIndexRef.current = clamped;
       dwellStartRef.current = Date.now();
@@ -2132,6 +2174,27 @@ export function AdReelsView({
     },
     [flushDwellForIndex]
   );
+
+  // Re-render slides when a buffered RAM blob lands — never mid-swipe.
+  useEffect(() => {
+    let pending = false;
+    const flush = () => {
+      if (isScrollingRef.current) {
+        pending = true;
+        return;
+      }
+      pending = false;
+      setBufferVersion((v) => v + 1);
+    };
+    flushBufferRef.current = () => {
+      if (pending) flush();
+    };
+    const unsubscribe = subscribeVideoBuffer(flush);
+    return () => {
+      unsubscribe();
+      flushBufferRef.current = null;
+    };
+  }, []);
 
   // Re-render slides only if a fallback presign actually succeeded — never mid-swipe.
   useEffect(() => {
@@ -2183,9 +2246,10 @@ export function AdReelsView({
       const nearestIdx = Math.round(exactIdx);
       if (
         nearestIdx !== curIdx &&
-        Math.abs(exactIdx - nearestIdx) < 0.16 &&
+        Math.abs(exactIdx - nearestIdx) < 0.28 &&
         !isPausedRef.current
       ) {
+        abortVideoBufferFetch(getSlideVideoUrl(feedAdsRef.current[nearestIdx]));
         const incomingVid = root.querySelector<HTMLVideoElement>(
           `[data-reel-index="${nearestIdx}"] video`
         );
@@ -2222,6 +2286,7 @@ export function AdReelsView({
       isScrollingRef.current = false;
       commitSlideTransition(nearestIdx);
       flushPresignRef.current?.();
+      flushBufferRef.current?.();
       if (pendingFeedOrderRef.current) {
         const ids = pendingFeedOrderRef.current;
         pendingFeedOrderRef.current = null;
@@ -2243,7 +2308,7 @@ export function AdReelsView({
           if (slideHeight > 0) handleSwipePlayback(root.scrollTop / slideHeight);
         });
       }
-      armSettle(65);
+      armSettle(40);
     };
 
     const handleTouchStart = () => {
@@ -2251,7 +2316,31 @@ export function AdReelsView({
     };
     const handleTouchEnd = () => {
       touching = false;
-      if (isScrollingRef.current) armSettle(65);
+      // Within user touch gesture, briefly prime +1 blob video so iOS Safari
+      // pre-decodes frame 0 into GPU memory and clears per-element audio lock.
+      const nextIdx = prevIndexRef.current + 1;
+      const nextVid = root.querySelector<HTMLVideoElement>(
+        `[data-reel-index="${nextIdx}"] video`
+      );
+      if (nextVid && nextVid.src.startsWith("blob:") && nextVid.readyState < 2) {
+        nextVid.muted = true;
+        const p = nextVid.play();
+        if (p && typeof p.then === "function") {
+          p.then(() => {
+            const nowActive =
+              nextVid.closest("article")?.getAttribute("data-reel-active") === "true";
+            if (!nowActive) {
+              nextVid.pause();
+              try {
+                nextVid.currentTime = 0;
+              } catch {
+                // ignore seek errors
+              }
+            }
+          }).catch(() => {});
+        }
+      }
+      if (isScrollingRef.current) armSettle(40);
     };
 
     root.addEventListener("scroll", handleScroll, { passive: true });
@@ -2271,25 +2360,42 @@ export function AdReelsView({
     };
   }, [commitSlideTransition, hasSlides]);
 
-  // Preload upcoming posters immediately on slide change
+  // Preload upcoming posters & brand logos immediately on slide change
   useEffect(() => {
     preloadReelsWindow(feedAds, activeIndex, 8, 0, resolveFastMediaUrl);
   }, [feedAds, activeIndex]);
 
-  // Safety timeout: unlock +2/+3/<video> edge-warming even if active video takes >450ms
+  // Safety timeout: unlock RAM blob preloading even if active video takes >800ms
   useEffect(() => {
     const targetIdx = activeIndex;
     const timer = window.setTimeout(() => {
       setActiveReadyIdx((prev) => (prev === targetIdx ? prev : targetIdx));
-    }, 450);
+    }, 800);
     return () => window.clearTimeout(timer);
   }, [activeIndex]);
 
-  // Priority-gated background video edge-warming once active slide has first frame
+  // Sequential RAM blob ring-buffer: preloads +1..+4 into local blob: URLs
+  // ONLY once the active slide is ready, so 100% bandwidth stays on active playback.
   useEffect(() => {
-    if (activeReadyIdx !== activeIndex) return;
-    preloadReelsWindow(feedAds, activeIndex, 8, 3, resolveFastMediaUrl);
-  }, [feedAds, activeIndex, activeReadyIdx]);
+    const keepUrls: string[] = [];
+    const startKeep = Math.max(0, activeIndex - 1);
+    const endKeep = Math.min(feedAds.length - 1, activeIndex + 4);
+    for (let i = startKeep; i <= endKeep; i++) {
+      const url = getSlideVideoUrl(feedAds[i]);
+      if (url) keepUrls.push(url);
+    }
+
+    const prefetchOrder: string[] = [];
+    const endPrefetch = Math.min(feedAds.length - 1, activeIndex + 4);
+    for (let i = activeIndex + 1; i <= endPrefetch; i++) {
+      const url = getSlideVideoUrl(feedAds[i]);
+      if (url) prefetchOrder.push(url);
+    }
+
+    const bufferEnabled =
+      activeReadyIdx === activeIndex || readySlides.has(activeIndex);
+    syncReelsVideoBuffer(keepUrls, prefetchOrder, bufferEnabled);
+  }, [feedAds, activeIndex, activeReadyIdx, readySlides]);
 
   const handleTogglePlayPause = useCallback(() => {
     setIsPaused((p) => !p);
@@ -2578,28 +2684,30 @@ export function AdReelsView({
                   />
                 );
               }
-              // Mount 5 <video> slots on good networks (-1..+3) so 3+ consecutive swipes
-              // play from already-decoded frames with 0ms loading.
+              // Read RAM blob cache for this slide (re-evaluated when bufferVersion ticks)
+              void bufferVersion;
+              const slideVideoUrl = getSlideVideoUrl(ad);
+              const blobUrl = slideVideoUrl ? getBufferedVideoUrl(slideVideoUrl) : null;
+
+              // Zero bandwidth starvation:
+              // - Active (0) always mounts with auto
+              // - Next (+1) mounts with auto if in RAM blob, else metadata only
+              // - +2/+3/-1 mount ONLY when already buffered in RAM as blob: URLs
               const shouldMountVideo = isConstrained
                 ? delta === 0 || delta === 1
-                : delta >= -1 && delta <= 3;
-              const activeDecoded =
-                readySlides.has(activeIndex) || activeReadyIdx === activeIndex;
-              const next1Decoded = readySlides.has(activeIndex + 1);
+                : delta === 0 || delta === 1 || (delta >= -1 && delta <= 3 && Boolean(blobUrl));
               const preloadMode: "auto" | "metadata" | "none" = isConstrained
                 ? delta === 0
                   ? "auto"
                   : "metadata"
-                : delta === 0 || delta === 1
+                : delta === 0
                   ? "auto"
-                  : delta === 2
-                    ? activeDecoded
+                  : delta === 1
+                    ? blobUrl
                       ? "auto"
                       : "metadata"
-                    : delta === 3
-                      ? activeDecoded && next1Decoded
-                        ? "auto"
-                        : "metadata"
+                    : delta === 2 || delta === 3
+                      ? "auto"
                       : delta === -1
                         ? "metadata"
                         : "none";
@@ -2618,6 +2726,7 @@ export function AdReelsView({
                 isActive={idx === activeIndex}
                 shouldMountVideo={shouldMountVideo}
                 preloadMode={preloadMode}
+                bufferedBlobUrl={blobUrl}
                 signedVersion={signedVersion}
                 isMuted={isMuted}
                 isPaused={isPaused}
@@ -2791,7 +2900,7 @@ export function AdReelsView({
                 <div className="flex items-center justify-between border-b border-[#ECEFF5] px-4 py-3">
                   <div className="flex min-w-0 items-center gap-2.5">
                     <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-[#0027eb]/[0.08] text-[#0027eb]">
-                      <Sparkles className="h-4 w-4" />
+                      <Sparkle className="h-4 w-4" />
                     </span>
                     <div className="min-w-0">
                       <h2 className="truncate font-display text-[15px] font-bold text-[#0F172A]">

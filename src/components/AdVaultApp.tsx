@@ -49,6 +49,7 @@ import {
   loadCachedBusinessProfile,
   type ReelsBusinessProfile,
 } from "@/lib/reels-algorithm";
+import { rewriteLegacyMediaHost } from "@/lib/media-host";
 import {
   canMoveFolder,
   DEFAULT_LIKES_FOLDER,
@@ -299,7 +300,7 @@ export function AdVaultApp({ initialStatus }: AdVaultAppProps) {
         }
 
         if (savedBrands) {
-          const parsed: Brand[] = JSON.parse(savedBrands);
+          const parsed: Brand[] = JSON.parse(rewriteLegacyMediaHost(savedBrands));
           if (Array.isArray(parsed) && parsed.length > 0) {
             hadCachedBrands = true;
             const seedById = new Map(SEED_BRANDS.map((b) => [b.id, b]));
@@ -351,7 +352,7 @@ export function AdVaultApp({ initialStatus }: AdVaultAppProps) {
           }
         }
         if (savedAds) {
-          const parsed: Ad[] = JSON.parse(savedAds);
+          const parsed: Ad[] = JSON.parse(rewriteLegacyMediaHost(savedAds));
           if (Array.isArray(parsed) && parsed.length > 0) {
             const removedAdBrandIds = new Set([
               "brand-mycomfort-dk",
@@ -1641,9 +1642,9 @@ export function AdVaultApp({ initialStatus }: AdVaultAppProps) {
         }
       ).requestIdleCallback;
       const run = () => prewarmReels(reelsAds, brands, adRankIndex, businessProfile);
-      if (typeof ric === "function") idleHandle = ric(run, { timeout: 3000 });
+      if (typeof ric === "function") idleHandle = ric(run, { timeout: 1200 });
       else run();
-    }, 1500);
+    }, 400);
     return () => {
       window.clearTimeout(timer);
       const cic = (
