@@ -535,9 +535,12 @@ export function SettingsView() {
   const showAvatar = Boolean(profile?.avatar_url && !avatarFailed);
 
   return (
-    <div className="min-h-screen bg-[#F7F8FA] text-[#101828]">
+    <div className="workspace-scroll h-[100dvh] w-full overflow-y-auto overflow-x-hidden overscroll-y-contain bg-[#F7F8FA] text-[#101828]">
       {/* Sticky Top Header */}
-      <header className="sticky top-0 z-30 border-b border-[#E6E9F0] bg-white/90 backdrop-blur-md">
+      <header
+        className="sticky top-0 z-30 border-b border-[#E6E9F0] bg-white/90 backdrop-blur-md"
+        style={{ paddingTop: "env(safe-area-inset-top, 0px)" }}
+      >
         <div className="mx-auto flex h-14 max-w-[1040px] items-center justify-between px-4 sm:px-6">
           <div className="flex items-center gap-3">
             <Link
@@ -569,7 +572,10 @@ export function SettingsView() {
         </div>
       </header>
 
-      <main className="mx-auto max-w-[1040px] px-4 py-8 sm:px-6 sm:py-10">
+      <main
+        className="mx-auto max-w-[1040px] px-4 py-6 sm:px-6 sm:py-10"
+        style={{ paddingBottom: "calc(5rem + env(safe-area-inset-bottom, 0px))" }}
+      >
         {/* Page heading */}
         <div className="mb-7">
           <h2 className="font-display text-[22px] font-semibold tracking-[-0.02em] text-[#101828]">
@@ -596,7 +602,7 @@ export function SettingsView() {
             {/* Left Sidebar Nav (horizontal pills on mobile) */}
             <nav
               aria-label="Indstillingssektioner"
-              className="flex gap-1.5 overflow-x-auto pb-1 md:w-56 md:shrink-0 md:flex-col md:overflow-visible md:pb-0"
+              className="no-scrollbar flex gap-1.5 overflow-x-auto pb-1 md:w-56 md:shrink-0 md:flex-col md:overflow-visible md:pb-0"
             >
               {NAV_ITEMS.map((item) => {
                 const Icon = item.icon;
@@ -628,7 +634,7 @@ export function SettingsView() {
               {/* SECTION 1: PROFIL */}
               {activeSection === "profile" && (
                 <section className="overflow-hidden rounded-2xl border border-[#E6E9F0] bg-white shadow-[0_1px_3px_rgba(15,23,42,0.03)]">
-                  <div className="border-b border-[#EAECF0] px-6 py-5">
+                  <div className="border-b border-[#EAECF0] px-4 py-4 sm:px-6 sm:py-5">
                     <div className="flex flex-wrap items-center gap-4">
                       {showAvatar ? (
                         /* eslint-disable-next-line @next/next/no-img-element */
@@ -672,7 +678,7 @@ export function SettingsView() {
                     </div>
                   </div>
 
-                  <form onSubmit={handleSaveProfile} className="space-y-5 p-6">
+                  <form onSubmit={handleSaveProfile} className="space-y-5 p-4 sm:p-6">
                     {profileError && (
                       <div className="flex items-start gap-2 rounded-xl border border-[#FECACA] bg-[#FEF2F2] px-3.5 py-2.5 text-[12.5px] text-[#991B1B]">
                         <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
@@ -695,7 +701,7 @@ export function SettingsView() {
                           onChange={(e) => setFullName(e.target.value)}
                           placeholder="Dit navn"
                           maxLength={120}
-                          className="h-10 w-full rounded-[10px] border border-[#E4E7EC] bg-white px-3.5 text-[13.5px] text-[#101828] placeholder:text-[#98A2B3] transition-colors focus:border-[#111318] focus:outline-none focus:ring-2 focus:ring-[#111318]/5"
+                          className="h-10 w-full rounded-[10px] border border-[#E4E7EC] bg-white px-3.5 text-[16px] sm:text-[13.5px] text-[#101828] placeholder:text-[#98A2B3] transition-colors focus:border-[#111318] focus:outline-none focus:ring-2 focus:ring-[#111318]/5"
                         />
                       </div>
 
@@ -713,7 +719,7 @@ export function SettingsView() {
                           onChange={(e) => setCompany(e.target.value)}
                           placeholder="F.eks. Dit brand eller bureau"
                           maxLength={120}
-                          className="h-10 w-full rounded-[10px] border border-[#E4E7EC] bg-white px-3.5 text-[13.5px] text-[#101828] placeholder:text-[#98A2B3] transition-colors focus:border-[#111318] focus:outline-none focus:ring-2 focus:ring-[#111318]/5"
+                          className="h-10 w-full rounded-[10px] border border-[#E4E7EC] bg-white px-3.5 text-[16px] sm:text-[13.5px] text-[#101828] placeholder:text-[#98A2B3] transition-colors focus:border-[#111318] focus:outline-none focus:ring-2 focus:ring-[#111318]/5"
                         />
                       </div>
 
@@ -731,7 +737,7 @@ export function SettingsView() {
                           onChange={(e) => setRole(e.target.value)}
                           placeholder="F.eks. Founder, Creative Strategist"
                           maxLength={120}
-                          className="h-10 w-full rounded-[10px] border border-[#E4E7EC] bg-white px-3.5 text-[13.5px] text-[#101828] placeholder:text-[#98A2B3] transition-colors focus:border-[#111318] focus:outline-none focus:ring-2 focus:ring-[#111318]/5"
+                          className="h-10 w-full rounded-[10px] border border-[#E4E7EC] bg-white px-3.5 text-[16px] sm:text-[13.5px] text-[#101828] placeholder:text-[#98A2B3] transition-colors focus:border-[#111318] focus:outline-none focus:ring-2 focus:ring-[#111318]/5"
                         />
                       </div>
 
@@ -749,7 +755,7 @@ export function SettingsView() {
                           onChange={(e) => setBusinessNiche(e.target.value)}
                           placeholder="F.eks. Ergonomiske møbler, Skincare, Supplements, Footwear"
                           maxLength={160}
-                          className="h-10 w-full rounded-[10px] border border-[#E4E7EC] bg-white px-3.5 text-[13.5px] text-[#101828] placeholder:text-[#98A2B3] transition-colors focus:border-[#111318] focus:outline-none focus:ring-2 focus:ring-[#111318]/5"
+                          className="h-10 w-full rounded-[10px] border border-[#E4E7EC] bg-white px-3.5 text-[16px] sm:text-[13.5px] text-[#101828] placeholder:text-[#98A2B3] transition-colors focus:border-[#111318] focus:outline-none focus:ring-2 focus:ring-[#111318]/5"
                         />
                       </div>
 
@@ -767,7 +773,7 @@ export function SettingsView() {
                           onChange={(e) => setBusinessDescription(e.target.value)}
                           placeholder="Hvad sælger I, og hvilken type inspiration søger du til For You?"
                           maxLength={320}
-                          className="w-full resize-none rounded-[10px] border border-[#E4E7EC] bg-white px-3.5 py-2.5 text-[13.5px] text-[#101828] placeholder:text-[#98A2B3] transition-colors focus:border-[#111318] focus:outline-none focus:ring-2 focus:ring-[#111318]/5"
+                          className="w-full resize-none rounded-[10px] border border-[#E4E7EC] bg-white px-3.5 py-2.5 text-[16px] sm:text-[13.5px] text-[#101828] placeholder:text-[#98A2B3] transition-colors focus:border-[#111318] focus:outline-none focus:ring-2 focus:ring-[#111318]/5"
                         />
                       </div>
 
@@ -820,7 +826,7 @@ export function SettingsView() {
                           type="email"
                           value={profile?.email || ""}
                           disabled
-                          className="h-10 w-full cursor-not-allowed rounded-[10px] border border-[#EAECF0] bg-[#F9FAFB] px-3.5 text-[13.5px] text-[#667085]"
+                          className="h-10 w-full cursor-not-allowed rounded-[10px] border border-[#EAECF0] bg-[#F9FAFB] px-3.5 text-[16px] sm:text-[13.5px] text-[#667085]"
                         />
                         <p className="mt-1 text-[11.5px] text-[#98A2B3]">
                           Din e-mail er knyttet direkte til din login-konto.
@@ -855,7 +861,7 @@ export function SettingsView() {
               {/* SECTION 2: PRÆFERENCER */}
               {activeSection === "preferences" && (
                 <div className="space-y-5">
-                  <section className="overflow-hidden rounded-2xl border border-[#E6E9F0] bg-white p-6 shadow-[0_1px_3px_rgba(15,23,42,0.03)]">
+                  <section className="overflow-hidden rounded-2xl border border-[#E6E9F0] bg-white p-4 sm:p-6 shadow-[0_1px_3px_rgba(15,23,42,0.03)]">
                     <div className="flex items-start justify-between gap-4">
                       <div>
                         <h3 className="font-display text-[15px] font-semibold text-[#101828]">
@@ -917,7 +923,7 @@ export function SettingsView() {
                     </div>
                   </section>
 
-                  <section className="overflow-hidden rounded-2xl border border-[#E6E9F0] bg-white p-6 shadow-[0_1px_3px_rgba(15,23,42,0.03)]">
+                  <section className="overflow-hidden rounded-2xl border border-[#E6E9F0] bg-white p-4 sm:p-6 shadow-[0_1px_3px_rgba(15,23,42,0.03)]">
                     <div className="flex items-start justify-between gap-4">
                       <div>
                         <h3 className="font-display text-[15px] font-semibold text-[#101828]">
@@ -979,7 +985,7 @@ export function SettingsView() {
                     </div>
                   </section>
 
-                  <section className="overflow-hidden rounded-2xl border border-[#E6E9F0] bg-white p-6 shadow-[0_1px_3px_rgba(15,23,42,0.03)]">
+                  <section className="overflow-hidden rounded-2xl border border-[#E6E9F0] bg-white p-4 sm:p-6 shadow-[0_1px_3px_rgba(15,23,42,0.03)]">
                     <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
                       <div>
                         <h3 className="font-display text-[15px] font-semibold text-[#101828]">
@@ -1017,7 +1023,7 @@ export function SettingsView() {
               {/* SECTION 3: SIKKERHED & LOGIN */}
               {activeSection === "security" && (
                 <div className="space-y-5">
-                  <section className="overflow-hidden rounded-2xl border border-[#E6E9F0] bg-white p-6 shadow-[0_1px_3px_rgba(15,23,42,0.03)]">
+                  <section className="overflow-hidden rounded-2xl border border-[#E6E9F0] bg-white p-4 sm:p-6 shadow-[0_1px_3px_rgba(15,23,42,0.03)]">
                     <div className="flex items-center gap-2">
                       <KeyRound className="h-4 w-4 text-[#344054]" />
                       <h3 className="font-display text-[15px] font-semibold text-[#101828]">
@@ -1063,7 +1069,7 @@ export function SettingsView() {
                               value={newPassword}
                               onChange={(e) => setNewPassword(e.target.value)}
                               placeholder="Mindst 6 tegn"
-                              className="h-10 w-full rounded-[10px] border border-[#E4E7EC] bg-white pl-3.5 pr-9 text-[13.5px] text-[#101828] placeholder:text-[#98A2B3] focus:border-[#111318] focus:outline-none focus:ring-2 focus:ring-[#111318]/5"
+                              className="h-10 w-full rounded-[10px] border border-[#E4E7EC] bg-white pl-3.5 pr-9 text-[16px] sm:text-[13.5px] text-[#101828] placeholder:text-[#98A2B3] focus:border-[#111318] focus:outline-none focus:ring-2 focus:ring-[#111318]/5"
                             />
                             <button
                               type="button"
@@ -1120,69 +1126,7 @@ export function SettingsView() {
                     </form>
                   </section>
 
-                  <section className="overflow-hidden rounded-2xl border border-[#E6E9F0] bg-white p-6 shadow-[0_1px_3px_rgba(15,23,42,0.03)]">
-                    <div className="flex items-start justify-between gap-4">
-                      <div>
-                        <h3 className="font-display text-[15px] font-semibold text-[#101828]">
-                          Sprog (Oversættelse)
-                        </h3>
-                        <p className="mt-0.5 text-[13px] text-[#667085]">
-                          Vælg hvilket sprog annonce-copy og video-scripts skal
-                          oversættes til i Ad Inspect.
-                        </p>
-                      </div>
-                      {savingLanguage ? (
-                        <Loader2 className="h-4 w-4 shrink-0 animate-spin text-[#667085]" />
-                      ) : languageSaved ? (
-                        <span className="inline-flex shrink-0 items-center gap-1 text-[12px] font-medium text-[#166534]">
-                          <Check className="h-3.5 w-3.5" />
-                          Gemt
-                        </span>
-                      ) : null}
-                    </div>
-
-                    {languageError && (
-                      <div className="mt-4 flex items-start gap-2 rounded-xl border border-[#FECACA] bg-[#FEF2F2] px-3.5 py-2.5 text-[12.5px] text-[#991B1B]">
-                        <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
-                        <span>{languageError}</span>
-                      </div>
-                    )}
-
-                    <div className="mt-4 grid gap-2.5 sm:grid-cols-3">
-                      {LANGUAGE_OPTIONS.map((option) => {
-                        const selected = preferredLanguage === option.id;
-                        return (
-                          <button
-                            key={option.id}
-                            type="button"
-                            onClick={() =>
-                              void handleSaveLanguagePreference(option.id)
-                            }
-                            className={`flex flex-col items-start rounded-xl border p-3.5 text-left transition-all ${
-                              selected
-                                ? "border-[#111318] bg-[#F9FAFB] ring-1 ring-[#111318]"
-                                : "border-[#E4E7EC] bg-white hover:border-[#D0D5DD] hover:bg-[#F9FAFB]"
-                            }`}
-                          >
-                            <span className="flex w-full items-center justify-between gap-2">
-                              <span className="inline-flex items-center gap-1.5 text-[13px] font-semibold text-[#101828]">
-                                <Languages className="h-3.5 w-3.5 text-[#475467]" />
-                                {option.label}
-                              </span>
-                              {selected && (
-                                <Check className="h-3.5 w-3.5 text-[#101828]" />
-                              )}
-                            </span>
-                            <span className="mt-1.5 text-[11.5px] leading-relaxed text-[#667085]">
-                              {option.description}
-                            </span>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </section>
-
-                  <section className="overflow-hidden rounded-2xl border border-[#E6E9F0] bg-white p-6 shadow-[0_1px_3px_rgba(15,23,42,0.03)]">
+                  <section className="overflow-hidden rounded-2xl border border-[#E6E9F0] bg-white p-4 sm:p-6 shadow-[0_1px_3px_rgba(15,23,42,0.03)]">
                     <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
                       <div>
                         <h3 className="font-display text-[15px] font-semibold text-[#101828]">
@@ -1218,7 +1162,7 @@ export function SettingsView() {
               {/* SECTION 4: MCP & INTEGRATIONER */}
               {activeSection === "integrations" && (
                 <div className="space-y-5">
-                  <section className="overflow-hidden rounded-2xl border border-[#E6E9F0] bg-white p-6 shadow-[0_1px_3px_rgba(15,23,42,0.03)]">
+                  <section className="overflow-hidden rounded-2xl border border-[#E6E9F0] bg-white p-4 sm:p-6 shadow-[0_1px_3px_rgba(15,23,42,0.03)]">
                     <h3 className="font-display text-[15px] font-semibold text-[#101828]">
                       Flake MCP Server
                     </h3>

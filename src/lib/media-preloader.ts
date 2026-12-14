@@ -11,15 +11,15 @@ import type { Ad } from "./types";
 const preloadedImages = new Set<string>();
 const imageQueue: string[] = [];
 let activeImages = 0;
-const MAX_CONCURRENT_IMAGES = 4;
+const MAX_CONCURRENT_IMAGES = 6;
 
 const preloadedVideos = new Set<string>();
 const videoQueue: Array<{ url: string; bytes: number; priority: boolean }> = [];
 let activeVideos = 0;
-const MAX_CONCURRENT_VIDEOS = 3;
+const MAX_CONCURRENT_VIDEOS = 4;
 
 const DEFAULT_VIDEO_PREFETCH_BYTES = 262_144; // 256KB for grid cards
-const REELS_VIDEO_PREFETCH_BYTES = 1_048_576; // 1MB: moov atom + opening seconds & Cloudflare POP edge warm
+const REELS_VIDEO_PREFETCH_BYTES = 393_216; // 384KB: moov atom + opening 1-2s GOP & Cloudflare POP edge warm
 
 interface NetworkConnectionLike {
   saveData?: boolean;
@@ -147,13 +147,32 @@ export function prewarmReelsStart(
   resolveUrl: (url?: string | null) => string | null | undefined = (u) => u
 ): void {
   if (typeof window === "undefined" || ads.length === 0) return;
-  for (let i = 0; i < Math.min(ads.length, 6); i++) {
+  for (let i = 0; i < Math.min(ads.length, 8); i++) {
     const ad = ads[i];
     preloadImage(
       resolveUrl(ad.thumbnail_url || ad.fallback_image_url) || undefined,
-      i < 3
+      i < 4
     );
-    if (ad.brand_logo_url) preloadImage(ad.brand_logo_url, i < 3);
+    if (ad.brand_logo_url) preloadImage(ad.brand_logo_url, i < 4);
+  }
+
+  if (isConstrainedNetwork()) return;
+
+  let warmedVideos = 0;
+  for (let i = 0; i < Math.min(ads.length, 8) && warmedVideos < 4; i++) {
+    const ad = ads[i];
+    const firstSlideUrl =
+      Array.isArray(ad.carousel_cards) && ad.carousel_cards.length >= 2
+        ? ad.carousel_cards[0]?.media_url
+        : ad.media_url;
+    if (firstSlideUrl && /\.(mp4|webm|mov|m4v)(\?|$)/i.test(firstSlideUrl)) {
+      preloadVideo(
+        resolveUrl(firstSlideUrl) || firstSlideUrl,
+        REELS_VIDEO_PREFETCH_BYTES,
+        true
+      );
+      warmedVideos++;
+    }
   }
 }
 
@@ -196,8 +215,8 @@ export function preloadFeedWindow(
 export function preloadReelsWindow(
   ads: Ad[],
   activeIndex: number,
-  posterLookahead = 8,
-  videoRangeLookahead = 3,
+  posterLookahead = 10,
+  videoRangeLookahead = 5,
   resolveUrl: (url?: string | null) => string | null | undefined = (u) => u
 ): void {
   if (typeof window === "undefined" || ads.length === 0) return;
