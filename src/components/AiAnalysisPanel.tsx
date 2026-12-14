@@ -119,17 +119,6 @@ function polygonPoints(radii: number[]): string {
   }).join(" ");
 }
 
-function formatAnalyzedDate(iso?: string): string {
-  if (!iso) return "";
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return "";
-  return d.toLocaleDateString("da-DK", {
-    day: "numeric",
-    month: "short",
-    year: "numeric",
-  });
-}
-
 function ScoreBadge({
   axisKey,
   label,
@@ -821,19 +810,6 @@ export function AiAnalysisPanel({ ad, onUpdateAd }: AiAnalysisPanelProps) {
                 </li>
               ))}
             </ul>
-          )}
-
-          {(analysis.model || analysis.analyzed_at) && (
-            <div className="flex items-center justify-between border-t border-[#F1F5F9] pt-2.5 text-[10.5px] text-[#94A3B8]">
-              <span className="truncate font-mono-num">
-                {analysis.model || "Gemini"}
-              </span>
-              {analysis.analyzed_at && (
-                <span className="shrink-0 font-mono-num">
-                  {formatAnalyzedDate(analysis.analyzed_at)}
-                </span>
-              )}
-            </div>
           )}
         </div>
       )}
