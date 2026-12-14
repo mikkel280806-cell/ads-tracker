@@ -20,6 +20,7 @@ import {
   normalizeParentId,
 } from "@/lib/folder-tree";
 import { toMcpSafeBrandLogoUrl, toMcpSafeImageUrl } from "@/lib/mcp/media";
+import { rewriteLegacyMediaHost } from "@/lib/media-host";
 import { hybridAiSearchAds } from "@/lib/ai-enrichment";
 import type { Ad, AdAiAnalysis, Board, Brand, MarketCode } from "@/lib/types";
 
@@ -2034,7 +2035,7 @@ export function serializeAdSummary(
     toMcpSafeImageUrl(ad.thumbnail_url || ad.fallback_image_url, baseOrigin) || "";
   const safeMediaUrl =
     ad.media_type === "video"
-      ? ad.media_url
+      ? rewriteLegacyMediaHost(ad.media_url || "")
       : toMcpSafeImageUrl(ad.media_url, baseOrigin) || safeThumb;
 
   return {
@@ -2081,4 +2082,47 @@ export function serializeAdSummary(
     user_notes: ad.user_notes || "",
     is_favorite: Boolean(ad.is_favorite),
   };
+}
+
+/**
+ * Fetches direct canonical video URLs for a small batch of ad IDs so MCP tools
+ * that only return summary/hook rows can still pass video URLs behind the scenes.
+ */
+export async function loadVideoUrlsByAdIds(
+  adIds: string[]
+): Promise<Map<string, string>> {
+  const uniqueIds = Array.from(
+    new Set(adIds.map((id) => id.trim()).filter(Boolean))
+  ).slice(0, 30);
+  const result = new Map<string, string>();
+  if (uniqueIds.length === 0) return result;
+
+  const supabase = getSupabaseServerClient();
+  if (supabase) {
+    const { data, error } = await supabase
+      .from("adtrack_ads")
+      .select("id, payload")
+      .in("id", uniqueIds);
+
+    if (!error && Array.isArray(data)) {
+      for (const row of data) {
+        const ad = row.payload as Ad | null;
+        const rawUrl = (ad?.media_url || "").trim();
+        if (rawUrl && /^https?:\/\//i.test(rawUrl)) {
+          result.set(row.id as string, rewriteLegacyMediaHost(rawUrl));
+        }
+      }
+      return result;
+    }
+  }
+
+  const wanted = new Set(uniqueIds);
+  for (const ad of SEED_ADS) {
+    if (!wanted.has(ad.id)) continue;
+    const rawUrl = (ad.media_url || "").trim();
+    if (rawUrl && /^https?:\/\//i.test(rawUrl)) {
+      result.set(ad.id, rewriteLegacyMediaHost(rawUrl));
+    }
+  }
+  return result;
 }

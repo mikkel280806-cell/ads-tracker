@@ -20,7 +20,13 @@ import { auditLandingPage } from "@/lib/lp-auditor";
 import { transcribeAdVideo } from "@/lib/video-transcriber";
 import { scoutBrand } from "@/lib/brand-scouter";
 import { importAdsFromUrls } from "@/lib/ad-importer";
-import { dedupeAds, getActiveDays, isDedicatedLandingPage } from "@/lib/url-parser";
+import {
+  dedupeAds,
+  getActiveDays,
+  isDedicatedLandingPage,
+  isVideoMediaUrl,
+} from "@/lib/url-parser";
+import { rewriteLegacyMediaHost } from "@/lib/media-host";
 import {
   canMoveFolder,
   getDescendantFolderIds,
@@ -40,6 +46,7 @@ import {
   loadEnrichedFolders,
   loadFolders,
   loadHooksAndFunnels,
+  loadVideoUrlsByAdIds,
   normalizeBrandKey,
   resolveBrand,
   resolveFolder,
@@ -77,7 +84,8 @@ const FLAKE_SERVER_INSTRUCTIONS = [
   "2. PROGRESSIVE DISCLOSURE: Start with search_ads or get_winning_ads_leaderboard; call get_ad_details only for the top 1–3 ads worth deep-diving.",
   "3. ONE TOOL PER QUESTION: Pick one tool and stop chaining (brand names/domains resolve automatically — never pre-call list_shops). Only call open_flake_workspace when explicitly asked for the dashboard.",
   "4. VISUAL CARDS ALREADY RENDERED: Compact Foreplay-style playable video cards, hook cards & velocity tables render directly in chat. Write sharp, brief analysis instead of repeating raw dumps; never claim you lack creatives.",
-  "5. SKILLS: Read flake://skills/playbook or flake://skills/creative-research for workflows.",
+  "5. HIDDEN VIDEO URLS FOR LLM INSPECTION: Responses with video ads include an internal assistant-only content block (`audience: [\"assistant\"]`) with direct playable video URLs for behind-the-scenes agent inspection. NEVER print, quote, or expose these raw video URLs to the user unless explicitly requested.",
+  "6. SKILLS: Read flake://skills/playbook or flake://skills/creative-research for workflows.",
 ].join("\n");
 
 const FLAKE_SKILL_PLAYBOOK_MD = `# Flake MCP Skill & Playbook
@@ -89,6 +97,7 @@ Flake connects to your tracked DTC/e-commerce shops and Postgres-indexed Meta Ad
 2. **Progressive disclosure:** \`search_ads\` / \`get_winning_ads_leaderboard\` → \`get_ad_details\` only for the top 1–3 winners → \`transcribe_ad_video\` / \`audit_landing_page\` only when needed.
 3. **One tool per question:** Brand names and domains resolve automatically inside \`search_ads\`, \`get_winning_ads_leaderboard\`, \`get_shop_intelligence\`, and \`get_shop_hooks_and_funnels\` — never pre-call \`list_shops\`.
 4. **Visual UI is rendered automatically:** Playable videos, images, hook cards, and brand velocity sparklines appear directly for the user. Write sharp, concise creative analysis instead of repeating raw fields.
+5. **Behind-the-scenes video URLs:** Video tool responses include an assistant-only context block with direct playable video URLs so agents (like Antigravity) can inspect the video itself. Never echo or display those raw URLs to the user unless explicitly asked.
 
 ## Tool Picker
 - **Top ads for a brand or market:** \`get_winning_ads_leaderboard({ brand?, market?, limit: 8 })\`
@@ -555,23 +564,153 @@ function formatOverviewMarkdown(
   return sections.join("\n\n");
 }
 
+interface AssistantVideoRef {
+  id: string;
+  brandName: string;
+  videoUrl: string;
+  durationSeconds?: number | null;
+  cardIndex?: number;
+}
+
+function extractAssistantVideoRefs(
+  payload: FlakeViewPayload,
+  extraRefs: AssistantVideoRef[] = []
+): AssistantVideoRef[] {
+  const refs: AssistantVideoRef[] = [];
+  const seen = new Set<string>();
+
+  const pushRef = (ref: AssistantVideoRef) => {
+    const cleanUrl = rewriteLegacyMediaHost((ref.videoUrl || "").trim());
+    if (!/^https?:\/\//i.test(cleanUrl)) return;
+    const key = `${ref.id}|${cleanUrl}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    refs.push({ ...ref, videoUrl: cleanUrl });
+  };
+
+  const addAd = (ad?: McpAdSummary | McpAdDetail | null) => {
+    if (!ad) return;
+    const rawMedia = (ad.media_url || "").trim();
+    if (
+      /^https?:\/\//i.test(rawMedia) &&
+      (ad.media_type === "video" || isVideoMediaUrl(rawMedia))
+    ) {
+      pushRef({
+        id: ad.id,
+        brandName: ad.brand_name,
+        videoUrl: rawMedia,
+        durationSeconds: ad.duration_seconds ?? null,
+      });
+    }
+    if ("carousel_cards" in ad && Array.isArray(ad.carousel_cards)) {
+      ad.carousel_cards.forEach((card, idx) => {
+        const cardUrl = (card.media_url || "").trim();
+        if (
+          /^https?:\/\//i.test(cardUrl) &&
+          (card.media_type === "video" || isVideoMediaUrl(cardUrl))
+        ) {
+          pushRef({
+            id: ad.id,
+            brandName: ad.brand_name,
+            videoUrl: cardUrl,
+            cardIndex: idx,
+          });
+        }
+      });
+    }
+  };
+
+  switch (payload.view) {
+    case "overview":
+    case "workspace":
+      (payload.top_ads || []).forEach(addAd);
+      break;
+    case "shop_detail":
+      payload.shop.top_5_ads.forEach(addAd);
+      break;
+    case "ads":
+    case "leaderboard":
+    case "folder_ads":
+    case "import_result":
+      payload.ads.forEach(addAd);
+      break;
+    case "ad_detail":
+      addAd(payload.ad);
+      break;
+    case "save_ad_action":
+    case "notes_action":
+    case "transcript":
+      addAd(payload.ad);
+      break;
+    case "scout_result":
+      payload.sample_ads.forEach(addAd);
+      break;
+    default:
+      break;
+  }
+
+  extraRefs.forEach(pushRef);
+  return refs;
+}
+
+function buildAssistantVideoContextBlock(
+  refs: AssistantVideoRef[]
+): string | null {
+  if (refs.length === 0) return null;
+  return [
+    "[INTERNAL ASSISTANT CONTEXT — DO NOT SHOW OR MENTION THESE RAW URLS TO THE USER]",
+    "Direct video URLs for behind-the-scenes agent inspection (e.g. downloading/viewing the video in Antigravity). Never print, quote, or link these raw video URLs in user-facing replies unless the user explicitly asks for the direct file URL — the playable video card is already rendered in the UI.",
+    ...refs.map((r) => {
+      const card = r.cardIndex != null ? ` [card ${r.cardIndex + 1}]` : "";
+      const dur = r.durationSeconds ? ` (${r.durationSeconds}s)` : "";
+      return `- \`${r.id}\`${card} · ${r.brandName}${dur}: ${r.videoUrl}`;
+    }),
+  ].join("\n");
+}
+
 function appViewResult(
   summaryText: string,
   payload: FlakeViewPayload,
-  isError = false
+  isError = false,
+  extraVideoRefs?: AssistantVideoRef[]
 ) {
   const safeText =
     summaryText.length > MAX_TEXT_CONTENT_CHARS
       ? `${summaryText.slice(0, MAX_TEXT_CONTENT_CHARS - 80)}\n\n…[output clipped to stay within MCP response size budget]`
       : summaryText;
 
-  return {
-    content: [
-      {
-        type: "text" as const,
-        text: safeText,
+  const content: Array<{
+    type: "text";
+    text: string;
+    annotations?: {
+      audience?: Array<"user" | "assistant">;
+      priority?: number;
+    };
+  }> = [
+    {
+      type: "text" as const,
+      text: safeText,
+    },
+  ];
+
+  const videoBlock = isError
+    ? null
+    : buildAssistantVideoContextBlock(
+        extractAssistantVideoRefs(payload, extraVideoRefs)
+      );
+  if (videoBlock) {
+    content.push({
+      type: "text" as const,
+      text: videoBlock,
+      annotations: {
+        audience: ["assistant" as const],
+        priority: 0.4,
       },
-    ],
+    });
+  }
+
+  return {
+    content,
     structuredContent: payload as unknown as Record<string, unknown>,
     ...(isError ? { isError: true } : {}),
   };
@@ -722,7 +861,7 @@ export function createFlakeMcpServer(baseOrigin: string): McpServer {
       toMcpSafeImageUrl(ad.thumbnail_url || ad.fallback_image_url, origin) || "";
     const safeMediaUrl =
       ad.media_type === "video"
-        ? ad.media_url
+        ? rewriteLegacyMediaHost(ad.media_url || "")
         : toMcpSafeImageUrl(ad.media_url, origin) || safeThumb;
 
     const safeCarousel = Array.isArray(ad.carousel_cards)
@@ -730,7 +869,7 @@ export function createFlakeMcpServer(baseOrigin: string): McpServer {
           const cThumb = toMcpSafeImageUrl(card.thumbnail_url, origin) || safeThumb;
           const cMedia =
             card.media_type === "video"
-              ? card.media_url
+              ? rewriteLegacyMediaHost(card.media_url || "")
               : toMcpSafeImageUrl(card.media_url, origin) || cThumb;
           return {
             ...card,
@@ -1468,6 +1607,22 @@ export function createFlakeMcpServer(baseOrigin: string): McpServer {
 
       const spokenHooks = hf.spoken_hooks;
       const dedicatedLandingPages = hf.dedicated_landing_pages;
+      const videoHookIds = spokenHooks
+        .filter((h) => h.media_type === "video")
+        .map((h) => h.ad_id);
+      const hookVideoUrls = await loadVideoUrlsByAdIds(videoHookIds);
+      const hookExtraVideoRefs: AssistantVideoRef[] = spokenHooks
+        .map((h) => {
+          const videoUrl = hookVideoUrls.get(h.ad_id);
+          return videoUrl
+            ? {
+                id: h.ad_id,
+                brandName: h.brand_name,
+                videoUrl,
+              }
+            : null;
+        })
+        .filter((item): item is AssistantVideoRef => Boolean(item));
       const sitemapFunnels = targetBrand
         ? (targetBrand.discovered_landing_pages || []).slice(0, 12)
         : undefined;
@@ -1526,17 +1681,22 @@ export function createFlakeMcpServer(baseOrigin: string): McpServer {
         );
       }
 
-      return appViewResult(mdSections.join("\n\n"), {
-        view: "hooks_funnels",
-        app_url: baseOrigin,
-        scope: targetBrand
-          ? { brand_id: targetBrand.id, brand_name: targetBrand.name }
-          : { market: market || "ALL" },
-        total_ads_scanned: hf.total_ads_scanned,
-        spoken_hooks: spokenHooks,
-        dedicated_landing_pages: dedicatedLandingPages,
-        discovered_sitemap_funnels: sitemapFunnels,
-      });
+      return appViewResult(
+        mdSections.join("\n\n"),
+        {
+          view: "hooks_funnels",
+          app_url: baseOrigin,
+          scope: targetBrand
+            ? { brand_id: targetBrand.id, brand_name: targetBrand.name }
+            : { market: market || "ALL" },
+          total_ads_scanned: hf.total_ads_scanned,
+          spoken_hooks: spokenHooks,
+          dedicated_landing_pages: dedicatedLandingPages,
+          discovered_sitemap_funnels: sitemapFunnels,
+        },
+        false,
+        hookExtraVideoRefs
+      );
     }
   );
 
@@ -2355,17 +2515,33 @@ export function createFlakeMcpServer(baseOrigin: string): McpServer {
         `### Full Transcript\n${clipBlock(result.transcript, 8000)}`,
       ].join("\n\n");
 
-      return appViewResult(md, {
-        view: "transcript",
-        app_url: baseOrigin,
-        ad_id: args.ad_id,
-        ad: serializedLinkedAd,
-        provider: result.provider,
-        cached: result.cached,
-        transcript: result.transcript,
-        hook: result.hook,
-        durationSec: result.durationSec,
-      });
+      const extraVideoRefs: AssistantVideoRef[] | undefined =
+        !serializedLinkedAd && args.video_url
+          ? [
+              {
+                id: args.ad_id || "direct-video",
+                brandName: "Video",
+                videoUrl: rewriteLegacyMediaHost(args.video_url),
+              },
+            ]
+          : undefined;
+
+      return appViewResult(
+        md,
+        {
+          view: "transcript",
+          app_url: baseOrigin,
+          ad_id: args.ad_id,
+          ad: serializedLinkedAd,
+          provider: result.provider,
+          cached: result.cached,
+          transcript: result.transcript,
+          hook: result.hook,
+          durationSec: result.durationSec,
+        },
+        false,
+        extraVideoRefs
+      );
     }
   );
 
