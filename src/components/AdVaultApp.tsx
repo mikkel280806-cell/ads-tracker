@@ -68,7 +68,7 @@ import {
 import { clearPreloadQueues, preloadFeedWindow } from "@/lib/media-preloader";
 import { AdCard } from "./AdCard";
 import { AdDetailSheet } from "./AdDetailSheet";
-import { AdReelsView, prewarmReels } from "./AdReelsView";
+import { AdReelsView, prewarmReels, type AdReelsHandle } from "./AdReelsView";
 import { CollectionsView } from "./CollectionsView";
 import {
   ActiveFilterChips,
@@ -161,6 +161,9 @@ export function AdVaultApp({ initialStatus }: AdVaultAppProps) {
   const [expandedFolders, setExpandedFolders] = useState<Record<string, boolean>>({});
   const [mcpModalOpen, setMcpModalOpen] = useState(false);
   const [reelsOpen, setReelsOpen] = useState(false);
+  const [reelsWarmMounted, setReelsWarmMounted] = useState(false);
+  const [hasEverOpenedReels, setHasEverOpenedReels] = useState(false);
+  const reelsHandleRef = useRef<AdReelsHandle | null>(null);
   const [toast, setToast] = useState<string | null>(null);
 
   const workspaceScrollRef = useRef<HTMLElement | null>(null);
@@ -1629,22 +1632,27 @@ export function AdVaultApp({ initialStatus }: AdVaultAppProps) {
     [visibleAds, paidAds]
   );
 
-  // Build the opening Shorts feed and start loading its first videos while the
-  // app is idle, so tapping Shorts plays from cache (TikTok-style warm start).
-  // Waits for the catalog to settle so a streaming update doesn't redo it.
+  // Build the opening Shorts feed and silently keep-alive mount AdReelsView in
+  // the background once fullAdsLoaded completes, so opening Shorts is 0ms.
   useEffect(() => {
-    if (reelsOpen || reelsAds.length === 0) return;
+    if (reelsWarmMounted || reelsAds.length === 0) return;
     let idleHandle: number | null = null;
+    const delayMs = fullAdsLoaded ? 600 : 400;
     const timer = window.setTimeout(() => {
       const ric = (
         window as unknown as {
           requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
         }
       ).requestIdleCallback;
-      const run = () => prewarmReels(reelsAds, brands, adRankIndex, businessProfile);
+      const run = () => {
+        prewarmReels(reelsAds, brands, adRankIndex, businessProfile);
+        if (fullAdsLoaded) {
+          setReelsWarmMounted(true);
+        }
+      };
       if (typeof ric === "function") idleHandle = ric(run, { timeout: 1200 });
       else run();
-    }, 400);
+    }, delayMs);
     return () => {
       window.clearTimeout(timer);
       const cic = (
@@ -1652,7 +1660,7 @@ export function AdVaultApp({ initialStatus }: AdVaultAppProps) {
       ).cancelIdleCallback;
       if (idleHandle !== null && typeof cic === "function") cic(idleHandle);
     };
-  }, [reelsOpen, reelsAds, brands, adRankIndex, businessProfile]);
+  }, [reelsWarmMounted, fullAdsLoaded, reelsAds, brands, adRankIndex, businessProfile]);
   const dkAdsCount = useMemo(
     () => paidAds.filter((a) => a.market === "DK").length,
     [paidAds]
@@ -2751,9 +2759,15 @@ export function AdVaultApp({ initialStatus }: AdVaultAppProps) {
         userInitials={navUser.initials}
         onSelect={(target: MobileNavTarget) => {
           if (target === "reels") {
+            if (reelsOpen) {
+              reelsHandleRef.current?.refreshCurrentTab();
+              return;
+            }
             // Free the sockets queued Explore preloads would take from Shorts
             clearPreloadQueues();
+            setHasEverOpenedReels(true);
             setReelsOpen(true);
+            reelsHandleRef.current?.openFromGesture();
             return;
           }
           setReelsOpen(false);
@@ -2766,9 +2780,11 @@ export function AdVaultApp({ initialStatus }: AdVaultAppProps) {
         }}
       />
 
-      {/* INSTAGRAM REELS / SHORTS VERTICAL AD PLAYER */}
-      {reelsOpen && (
+      {/* INSTAGRAM REELS / SHORTS KEEP-ALIVE VERTICAL AD PLAYER */}
+      {(reelsOpen || reelsWarmMounted || hasEverOpenedReels) && reelsAds.length > 0 && (
         <AdReelsView
+          ref={reelsHandleRef}
+          isOpen={reelsOpen}
           ads={reelsAds}
           brands={brands}
           boards={boards}

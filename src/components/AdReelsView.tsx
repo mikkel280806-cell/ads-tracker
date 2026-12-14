@@ -4,6 +4,7 @@ import React, {
   startTransition,
   useCallback,
   useEffect,
+  useImperativeHandle,
   useMemo,
   useRef,
   useState,
@@ -213,12 +214,18 @@ export function prewarmReels(
   });
 }
 
+export interface AdReelsHandle {
+  openFromGesture: () => void;
+  refreshCurrentTab: () => void;
+}
+
 interface AdReelsViewProps {
   ads: Ad[];
   brands: Brand[];
   boards: Board[];
   rankIndex: Map<string, AdRankingMeta>;
   businessProfile?: ReelsBusinessProfile | null;
+  isOpen?: boolean;
   isPausedByModal?: boolean;
   onClose: () => void;
   onOpenAd: (ad: Ad) => void;
@@ -280,10 +287,16 @@ function resolveFastMediaUrl(url?: string | null): string | null {
   return clean ? rewriteLegacyMediaHost(clean) : null;
 }
 
+function withFirstFrameFragment(url: string): string {
+  return url.includes("#") ? url : `${url}#t=0.001`;
+}
+
 function buildVideoSources(mediaUrl: string, nonce: number): string[] {
   const list: string[] = [];
   const push = (u?: string | null) => {
-    if (u && !list.includes(u)) list.push(u);
+    if (!u) return;
+    const fragmented = withFirstFrameFragment(u);
+    if (!list.includes(fragmented)) list.push(fragmented);
   };
   const canonicalUrl = resolveFastMediaUrl(mediaUrl) || mediaUrl;
   const bust = (u: string) =>
@@ -1377,22 +1390,27 @@ const ReelSlide = React.memo(function ReelSlide({
   );
 });
 
-export function AdReelsView({
-  ads,
-  brands,
-  boards,
-  rankIndex,
-  businessProfile,
-  isPausedByModal = false,
-  onClose,
-  onOpenAd,
-  onOpenBrand,
-  onUpdateAd,
-  onToggleFavorite,
-  onToggleBoard,
-  onCreateBoard,
-  onToast,
-}: AdReelsViewProps) {
+export const AdReelsView = React.forwardRef<AdReelsHandle, AdReelsViewProps>(
+  function AdReelsView(
+    {
+      ads,
+      brands,
+      boards,
+      rankIndex,
+      businessProfile,
+      isOpen = true,
+      isPausedByModal = false,
+      onClose,
+      onOpenAd,
+      onOpenBrand,
+      onUpdateAd,
+      onToggleFavorite,
+      onToggleBoard,
+      onCreateBoard,
+      onToast,
+    },
+    ref
+  ) {
   const [activeTab, setActiveTab] = useState<ReelsTab>("for-you");
   const [activeIndex, setActiveIndex] = useState(0);
   const [isConstrained] = useState<boolean>(() => isConstrainedNetwork());
@@ -1842,18 +1860,47 @@ export function AdReelsView({
 
   const handleSafeClose = useCallback(() => {
     flushDwellForIndex(prevIndexRef.current, true);
-    releaseAllVideos();
     onClose();
-  }, [flushDwellForIndex, onClose, releaseAllVideos]);
+  }, [flushDwellForIndex, onClose]);
 
-  const switchTab = useCallback(
+  const wasOpenRef = useRef(isOpen);
+  useEffect(() => {
+    const prevOpen = wasOpenRef.current;
+    wasOpenRef.current = isOpen;
+    if (prevOpen === isOpen) return;
+
+    if (isOpen) {
+      dwellStartRef.current = Date.now();
+      activeVideoProgressRef.current = 0;
+      engagedCurrentRef.current = false;
+      const root = scrollContainerRef.current;
+      if (root && root.clientHeight > 0) {
+        const expectedTop = prevIndexRef.current * root.clientHeight;
+        if (Math.abs(root.scrollTop - expectedTop) > 8) {
+          root.scrollTop = expectedTop;
+        }
+      }
+    } else {
+      flushDwellForIndex(prevIndexRef.current, true);
+      const videos =
+        scrollContainerRef.current?.querySelectorAll<HTMLVideoElement>("video") ||
+        [];
+      for (const vid of videos) {
+        vid.muted = true;
+        vid.pause();
+      }
+    }
+  }, [isOpen, flushDwellForIndex]);
+
+  const refreshTabFeed = useCallback(
     (tab: ReelsTab) => {
-      if (tab === activeTab) return;
       if (rerankTimerRef.current !== null) {
         window.clearTimeout(rerankTimerRef.current);
         rerankTimerRef.current = null;
       }
-      flushDwellForIndex(prevIndexRef.current);
+
+      const nextSeed = Math.floor(Math.random() * 1_000_000) + 1;
+      sessionSeedRef.current = nextSeed;
 
       const rebuilt = buildReelsFeed({
         tab,
@@ -1861,7 +1908,7 @@ export function AdReelsView({
         brands,
         rankIndex,
         profile: tasteProfileRef.current,
-        sessionSeed: sessionSeedRef.current,
+        sessionSeed: nextSeed,
         sessionSeenIds: sessionSeenIdsRef.current,
         businessProfile: resolvedBusinessProfile,
         semanticScores: semanticScoresRef.current,
@@ -1882,10 +1929,65 @@ export function AdReelsView({
         scrollContainerRef.current.scrollTo({ top: 0, behavior: "auto" });
       }
     },
-    [activeTab, ads, brands, rankIndex, flushDwellForIndex, resolvedBusinessProfile]
+    [ads, brands, rankIndex, resolvedBusinessProfile]
+  );
+
+  const switchTab = useCallback(
+    (tab: ReelsTab) => {
+      if (tab !== activeTab) {
+        flushDwellForIndex(prevIndexRef.current);
+      }
+      refreshTabFeed(tab);
+    },
+    [activeTab, flushDwellForIndex, refreshTabFeed]
+  );
+
+  useImperativeHandle(
+    ref,
+    () => ({
+      openFromGesture: () => {
+        const root = scrollContainerRef.current;
+        if (!root) return;
+        const curIdx = prevIndexRef.current;
+        const activeVid = root.querySelector<HTMLVideoElement>(
+          `[data-reel-index="${curIdx}"] video`
+        );
+        if (activeVid && !isPausedRef.current) {
+          delete activeVid.dataset.priming;
+          activeVid.muted = isMutedRef.current;
+          const p = activeVid.play();
+          if (p && typeof p.then === "function") {
+            p.then(() => {
+              if (!activeVid.muted) {
+                activeVid.dataset.audioUnlocked = "1";
+                setAutoplayMutedFallback(false);
+              }
+            }).catch((err: unknown) => {
+              const name = (err as { name?: string })?.name;
+              if (name === "NotAllowedError" && !activeVid.muted) {
+                activeVid.muted = true;
+                setAutoplayMutedFallback(true);
+                activeVid.play().catch(() => {});
+              }
+            });
+          }
+        }
+        for (const offset of [1, 2]) {
+          const upcoming = root.querySelector<HTMLVideoElement>(
+            `[data-reel-index="${curIdx + offset}"] video`
+          );
+          primeVideoElement(upcoming);
+        }
+      },
+      refreshCurrentTab: () => {
+        refreshTabFeed(activeTab);
+      },
+    }),
+    [activeTab, primeVideoElement, refreshTabFeed]
   );
 
   useEffect(() => {
+    if (!isOpen) return;
     const DARK_TOP_BAR = "#18181B";
     const existingMetas = Array.from(
       document.querySelectorAll<HTMLMetaElement>('meta[name="theme-color"]')
@@ -1928,7 +2030,7 @@ export function AdReelsView({
         // ignore cleanup DOM errors during rapid navigation
       }
     };
-  }, []);
+  }, [isOpen]);
 
   const commitSlideTransition = useCallback(
     (nextIdx: number) => {
@@ -2102,7 +2204,7 @@ export function AdReelsView({
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (isPausedByModal) return;
+      if (!isOpen || isPausedByModal) return;
       if (e.key === "Escape") {
         if (dmShareAdId) {
           setDmShareAdId(null);
@@ -2144,6 +2246,7 @@ export function AdReelsView({
     dmShareAdId,
     folderSheetAdId,
     handleSafeClose,
+    isOpen,
     isPausedByModal,
   ]);
 
@@ -2240,8 +2343,13 @@ export function AdReelsView({
     <div
       role="dialog"
       aria-modal="true"
+      aria-hidden={!isOpen}
       aria-label="Flake Reels"
-      className="fixed inset-0 z-[60] flex justify-center bg-black text-white select-none"
+      className={`fixed inset-0 flex justify-center bg-black text-white select-none ${
+        isOpen
+          ? "z-[60] visible opacity-100 pointer-events-auto"
+          : "-z-10 invisible opacity-0 pointer-events-none"
+      }`}
     >
       <div className="relative h-[100dvh] w-full overflow-hidden bg-black lg:max-w-[440px] lg:border-x lg:border-white/10">
         {/* TOP OVERLAY BAR */}
@@ -2364,7 +2472,9 @@ export function AdReelsView({
               }
               const shouldMountVideo = isConstrained
                 ? delta >= -1 && delta <= 1
-                : delta >= -2 && delta <= 3;
+                : isOpen
+                  ? delta >= -2 && delta <= 3
+                  : delta >= -1 && delta <= 2;
               const preloadMode: "auto" | "metadata" | "none" = isConstrained
                 ? delta === 0
                   ? "auto"
@@ -2390,6 +2500,7 @@ export function AdReelsView({
                     isMuted={isMuted}
                     isPaused={isPaused}
                     isPausedByOverlay={
+                      !isOpen ||
                       isPausedByModal ||
                       Boolean(folderSheetAd) ||
                       Boolean(aiSheetAd) ||
@@ -2427,7 +2538,7 @@ export function AdReelsView({
           </div>
         )}
 
-        {folderSheetAd && (
+        {isOpen && folderSheetAd && (
           <ReelsSaveSheet
             ad={folderSheetAd}
             boards={boards}
@@ -2446,7 +2557,7 @@ export function AdReelsView({
           />
         )}
 
-        {aiSheetAd && (
+        {isOpen && aiSheetAd && (
           <ReelsAiSheet
             ad={aiSheetAd}
             onUpdateAd={onUpdateAd}
@@ -2454,7 +2565,7 @@ export function AdReelsView({
           />
         )}
 
-        {dmShareAd && (
+        {isOpen && dmShareAd && (
           <ShareToColleagueSheet
             open
             ad={dmShareAd}
@@ -2476,4 +2587,4 @@ export function AdReelsView({
       </div>
     </div>
   );
-}
+});
