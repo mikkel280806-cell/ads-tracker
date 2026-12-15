@@ -2386,6 +2386,8 @@ export function AdVaultApp({ initialStatus }: AdVaultAppProps) {
                     align="left"
                     menuWidth={240}
                     isActive={brandFilter !== "all"}
+                    searchable
+                    searchPlaceholder="Søg brand…"
                     triggerClassName="lg:max-w-[170px]"
                   />
 

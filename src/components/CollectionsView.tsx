@@ -1242,7 +1242,7 @@ export function CollectionsView({
                   align="left"
                   menuWidth={240}
                   isActive={folderFilters.brand !== "all"}
-                  searchable={folderBrandOptions.length > 8}
+                  searchable
                   searchPlaceholder="Søg brand…"
                   triggerClassName="lg:max-w-[170px]"
                 />
