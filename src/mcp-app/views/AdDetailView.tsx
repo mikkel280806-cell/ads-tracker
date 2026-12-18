@@ -142,7 +142,10 @@ export function AdDetailView({
   }
   const visibleMetrics = metrics.slice(0, 4);
 
-  const hasCopy = Boolean(ad.headline?.trim() || ad.primary_text?.trim());
+  const description = (ad.link_description || "").trim();
+  const hasCopy = Boolean(
+    ad.headline?.trim() || ad.primary_text?.trim() || description
+  );
   const hasTranscript = Boolean(transcript.trim());
   const showScriptCard =
     hasTranscript || hasCopy || Boolean(hook03) || ad.media_type === "video";
@@ -162,12 +165,15 @@ export function AdDetailView({
   const copyPayload =
     activeTab === "script"
       ? transcript.trim()
-      : [ad.headline, ad.primary_text].filter(Boolean).join("\n\n").trim();
+      : [ad.primary_text, ad.headline, description]
+          .filter(Boolean)
+          .join("\n\n")
+          .trim();
 
   const activeCharCount =
     activeTab === "script"
       ? transcript.trim().length
-      : (ad.primary_text || "").trim().length + (ad.headline || "").length;
+      : (ad.primary_text || "").trim().length;
   const isLongText =
     activeCharCount > 240 ||
     (activeTab === "script" ? scriptParagraphs.length : copyParagraphs.length) >= 3;
@@ -667,7 +673,7 @@ export function AdDetailView({
                 )}
               </div>
 
-              {hook03 && (
+              {activeTab === "script" && hook03 && (
                 <div className="flk-hook-box">
                   <div className="flk-between" style={{ gap: 8 }}>
                     <span className="flk-section-label">0–3s Hook</span>
@@ -731,27 +737,92 @@ export function AdDetailView({
                 )
               ) : (
                 hasCopy && (
-                  <div>
-                    <div
-                      className={`flk-prose${
-                        !expanded && isLongText ? " flk-text-collapse" : ""
-                      }`}
-                    >
-                      {ad.headline && (
-                        <div className="flk-prose-headline">{ad.headline}</div>
-                      )}
-                      {copyParagraphs.map((para, idx) => (
-                        <p key={idx}>{para}</p>
-                      ))}
-                    </div>
-                    {isLongText && (
-                      <button
-                        type="button"
-                        className="flk-text-toggle"
-                        onClick={() => setExpanded((e) => !e)}
-                      >
-                        {expanded ? "Vis mindre" : "Vis hele"}
-                      </button>
+                  <div className="flk-stack" style={{ gap: 8 }}>
+                    {ad.primary_text?.trim() && (
+                      <div className="flk-hook-box">
+                        <div className="flk-between" style={{ gap: 8 }}>
+                          <span className="flk-section-label">Copy</span>
+                          <button
+                            type="button"
+                            className="flk-icon-btn"
+                            title="Kopier copy"
+                            aria-label="Kopier copy"
+                            onClick={() =>
+                              void copyStr("copy_text", ad.primary_text.trim())
+                            }
+                          >
+                            {copiedKey === "copy_text" ? (
+                              <IconCheck size={11} />
+                            ) : (
+                              <IconCopy size={11} />
+                            )}
+                          </button>
+                        </div>
+                        <div
+                          className={`flk-prose${
+                            !expanded && isLongText ? " flk-text-collapse" : ""
+                          }`}
+                        >
+                          {copyParagraphs.map((para, idx) => (
+                            <p key={idx}>{para}</p>
+                          ))}
+                        </div>
+                        {isLongText && (
+                          <button
+                            type="button"
+                            className="flk-text-toggle"
+                            onClick={() => setExpanded((e) => !e)}
+                          >
+                            {expanded ? "Vis mindre" : "Vis hele"}
+                          </button>
+                        )}
+                      </div>
+                    )}
+                    {ad.headline?.trim() && (
+                      <div className="flk-hook-box">
+                        <div className="flk-between" style={{ gap: 8 }}>
+                          <span className="flk-section-label">Headline</span>
+                          <button
+                            type="button"
+                            className="flk-icon-btn"
+                            title="Kopier headline"
+                            aria-label="Kopier headline"
+                            onClick={() =>
+                              void copyStr("copy_headline", ad.headline.trim())
+                            }
+                          >
+                            {copiedKey === "copy_headline" ? (
+                              <IconCheck size={11} />
+                            ) : (
+                              <IconCopy size={11} />
+                            )}
+                          </button>
+                        </div>
+                        <div className="flk-hook-box-text">{ad.headline}</div>
+                      </div>
+                    )}
+                    {description && (
+                      <div className="flk-hook-box">
+                        <div className="flk-between" style={{ gap: 8 }}>
+                          <span className="flk-section-label">Description</span>
+                          <button
+                            type="button"
+                            className="flk-icon-btn"
+                            title="Kopier description"
+                            aria-label="Kopier description"
+                            onClick={() =>
+                              void copyStr("copy_description", description)
+                            }
+                          >
+                            {copiedKey === "copy_description" ? (
+                              <IconCheck size={11} />
+                            ) : (
+                              <IconCopy size={11} />
+                            )}
+                          </button>
+                        </div>
+                        <div className="flk-hook-box-text">{description}</div>
+                      </div>
                     )}
                   </div>
                 )
