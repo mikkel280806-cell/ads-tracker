@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useRef } from "react";
-import { Folder, Search, Send, Store, User } from "lucide-react";
+import { Folder, Search, Store, User } from "lucide-react";
 import { LiquidGlass } from "@/components/ui/glass-tab-bar-utils/liquid-glass";
 import { useActiveIndicator } from "@/components/ui/glass-tab-bar-utils/use-active-indicator";
 
@@ -9,14 +9,12 @@ export type MobileNavTarget =
   | "shops"
   | "explore"
   | "reels"
-  | "messages"
   | "folders"
   | "profile";
 
 interface MobileBottomNavProps {
-  activeView: "shops" | "explore" | "folders" | "messages" | "profile";
+  activeView: "shops" | "explore" | "folders" | "profile";
   reelsOpen: boolean;
-  unreadDmCount?: number;
   userAvatarUrl?: string | null;
   userInitials?: string;
   onSelect: (target: MobileNavTarget) => void;
@@ -63,7 +61,6 @@ function ReelsIcon({ active }: { active: boolean }) {
 export function MobileBottomNav({
   activeView,
   reelsOpen,
-  unreadDmCount = 0,
   userAvatarUrl,
   userInitials,
   onSelect,
@@ -96,22 +93,6 @@ export function MobileBottomNav({
       id: "reels",
       label: "Shorts",
       renderIcon: (active) => <ReelsIcon active={active} />,
-    },
-    {
-      id: "messages",
-      label: "Beskeder",
-      renderIcon: (active) => (
-        <span className="relative inline-flex items-center justify-center">
-          <Send className="h-[19px] w-[19px]" strokeWidth={active ? 2.2 : 1.8} />
-          {unreadDmCount > 0 && (
-            <span
-              className={`absolute -right-1 -top-0.5 h-2 w-2 rounded-full bg-[#FF3040] ring-2 ${
-                darkMode ? "ring-black/40" : "ring-white/40"
-              }`}
-            />
-          )}
-        </span>
-      ),
     },
     {
       id: "folders",

@@ -18,7 +18,6 @@ import {
   Heart,
   Info,
   Play,
-  Send,
   Sparkle,
   Volume2,
   VolumeX,
@@ -48,7 +47,6 @@ import type { Ad, Board, Brand } from "@/lib/types";
 import { detectSeasonalSale } from "@/lib/seasonal-sales";
 import { getActiveDays, isVideoMediaUrl } from "@/lib/url-parser";
 import { ReelsAiSheet, ReelsSaveSheet } from "./ReelsSheets";
-import { ShareToColleagueSheet } from "./ShareToColleagueSheet";
 
 // ---------------------------------------------------------------------------
 // Semantic DNA personalization cache (module-level, shared with prewarmReels)
@@ -368,7 +366,6 @@ interface ReelSlideProps {
   onToggleFavorite: (ad: Ad) => void;
   onOpenSaveSheet: (ad: Ad) => void;
   onOpenAiSheet: (ad: Ad) => void;
-  onOpenDmSheet: (ad: Ad) => void;
   onOpenAd: (ad: Ad) => void;
   onOpenBrand: (brandId: string) => void;
   onProgress: (ratio: number) => void;
@@ -391,7 +388,6 @@ const ReelSlide = React.memo(function ReelSlide({
   onToggleFavorite,
   onOpenSaveSheet,
   onOpenAiSheet,
-  onOpenDmSheet,
   onOpenAd,
   onOpenBrand,
   onProgress,
@@ -1193,22 +1189,6 @@ const ReelSlide = React.memo(function ReelSlide({
           data-no-glass="true"
           onClick={(e) => {
             e.stopPropagation();
-            onOpenDmSheet(ad);
-          }}
-          aria-label="Send til kollega"
-          className="flex flex-col items-center gap-0.5 text-white transition-transform active:scale-90"
-        >
-          <Send className="h-[26px] w-[26px] text-white drop-shadow-[0_2px_6px_rgba(0,0,0,0.45)]" />
-          <span className="text-[11px] font-medium text-white/95 drop-shadow">
-            Send
-          </span>
-        </button>
-
-        <button
-          type="button"
-          data-no-glass="true"
-          onClick={(e) => {
-            e.stopPropagation();
             onOpenAd(ad);
           }}
           aria-label="Se annonce-detaljer"
@@ -1420,7 +1400,6 @@ export const AdReelsView = React.forwardRef<AdReelsHandle, AdReelsViewProps>(
   const [isFastForwardOverlay, setIsFastForwardOverlay] = useState(false);
   const [folderSheetAdId, setFolderSheetAdId] = useState<string | null>(null);
   const [aiSheetAdId, setAiSheetAdId] = useState<string | null>(null);
-  const [dmShareAdId, setDmShareAdId] = useState<string | null>(null);
   const [newFolderName, setNewFolderName] = useState("");
 
   const sessionSeenIdsRef = useRef<Set<string>>(new Set());
@@ -1513,10 +1492,6 @@ export const AdReelsView = React.forwardRef<AdReelsHandle, AdReelsViewProps>(
   const aiSheetAd = useMemo(
     () => (aiSheetAdId ? adsById.get(aiSheetAdId) ?? null : null),
     [aiSheetAdId, adsById]
-  );
-  const dmShareAd = useMemo(
-    () => (dmShareAdId ? adsById.get(dmShareAdId) ?? null : null),
-    [dmShareAdId, adsById]
   );
 
   const isMutedRef = useRef(isMuted);
@@ -2206,9 +2181,7 @@ export const AdReelsView = React.forwardRef<AdReelsHandle, AdReelsViewProps>(
     const onKeyDown = (e: KeyboardEvent) => {
       if (!isOpen || isPausedByModal) return;
       if (e.key === "Escape") {
-        if (dmShareAdId) {
-          setDmShareAdId(null);
-        } else if (aiSheetAdId) {
+        if (aiSheetAdId) {
           setAiSheetAdId(null);
         } else if (folderSheetAdId) {
           setFolderSheetAdId(null);
@@ -2217,7 +2190,7 @@ export const AdReelsView = React.forwardRef<AdReelsHandle, AdReelsViewProps>(
         }
         return;
       }
-      if (folderSheetAdId || aiSheetAdId || dmShareAdId) return;
+      if (folderSheetAdId || aiSheetAdId) return;
 
       if (e.key === "ArrowDown" || e.key === "ArrowUp") {
         e.preventDefault();
@@ -2243,7 +2216,6 @@ export const AdReelsView = React.forwardRef<AdReelsHandle, AdReelsViewProps>(
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [
     aiSheetAdId,
-    dmShareAdId,
     folderSheetAdId,
     handleSafeClose,
     isOpen,
@@ -2283,47 +2255,12 @@ export const AdReelsView = React.forwardRef<AdReelsHandle, AdReelsViewProps>(
     [recordSignal]
   );
 
-  const handleOpenDmSheet = useCallback(
-    (ad: Ad) => {
-      recordSignal(ad, "share", true);
-      setDmShareAdId(ad.id);
-    },
-    [recordSignal]
-  );
-
   const handleOpenAdAction = useCallback(
     (ad: Ad) => {
       recordSignal(ad, "inspect", true);
       onOpenAd(ad);
     },
     [onOpenAd, recordSignal]
-  );
-
-  const handleShareAdAction = useCallback(
-    async (ad: Ad) => {
-      recordSignal(ad, "share", true);
-      const url = ad.source_url || ad.landing_page_url || window.location.href;
-      try {
-        if (
-          typeof navigator !== "undefined" &&
-          typeof navigator.share === "function"
-        ) {
-          await navigator.share({
-            title: `${ad.brand_name} ad`,
-            text: ad.extracted_hook || ad.headline || ad.brand_name,
-            url,
-          });
-          return;
-        }
-        if (typeof navigator !== "undefined" && navigator.clipboard) {
-          await navigator.clipboard.writeText(url);
-          onToast?.("Link kopieret");
-        }
-      } catch {
-        // Ignore user-cancelled share sheets
-      }
-    },
-    [onToast, recordSignal]
   );
 
   const handleCreateQuickFolder = (e: React.FormEvent) => {
@@ -2503,8 +2440,7 @@ export const AdReelsView = React.forwardRef<AdReelsHandle, AdReelsViewProps>(
                       !isOpen ||
                       isPausedByModal ||
                       Boolean(folderSheetAd) ||
-                      Boolean(aiSheetAd) ||
-                      Boolean(dmShareAd)
+                      Boolean(aiSheetAd)
                     }
                     onAutoplayMutedFallback={setAutoplayMutedFallback}
                     onTogglePlayPause={handleTogglePlayPause}
@@ -2513,7 +2449,6 @@ export const AdReelsView = React.forwardRef<AdReelsHandle, AdReelsViewProps>(
                     onToggleFavorite={handleToggleFavoriteAction}
                     onOpenSaveSheet={handleOpenSaveSheet}
                     onOpenAiSheet={handleOpenAiSheet}
-                    onOpenDmSheet={handleOpenDmSheet}
                     onOpenAd={handleOpenAdAction}
                     onOpenBrand={onOpenBrand}
                     onProgress={handleSlideProgress}
@@ -2562,26 +2497,6 @@ export const AdReelsView = React.forwardRef<AdReelsHandle, AdReelsViewProps>(
             ad={aiSheetAd}
             onUpdateAd={onUpdateAd}
             onClose={() => setAiSheetAdId(null)}
-          />
-        )}
-
-        {isOpen && dmShareAd && (
-          <ShareToColleagueSheet
-            open
-            ad={dmShareAd}
-            theme="dark"
-            onClose={() => setDmShareAdId(null)}
-            onSent={(name) => onToast?.(`Sendt til ${name}`)}
-            onCopyLink={() => {
-              const url =
-                dmShareAd.source_url ||
-                dmShareAd.landing_page_url ||
-                window.location.href;
-              void navigator.clipboard?.writeText(url);
-            }}
-            onExternalShare={() => {
-              void handleShareAdAction(dmShareAd);
-            }}
           />
         )}
       </div>

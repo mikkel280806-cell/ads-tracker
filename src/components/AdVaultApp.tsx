@@ -26,7 +26,6 @@ import {
   Plus,
   Radar,
   Search,
-  Send,
   Store,
   Terminal,
   Users,
@@ -88,10 +87,8 @@ import { ShopAnalyticsView } from "./ShopAnalyticsView";
 import { SidebarPixelWave } from "./SidebarPixelWave";
 import { McpModal } from "./McpModal";
 import { AuthUserMenu } from "./AuthUserMenu";
-import { MessagesView } from "./MessagesView";
 import { MobileBottomNav, type MobileNavTarget } from "./MobileBottomNav";
 import { MobileProfileView } from "./MobileProfileView";
-import { ShareToColleagueSheet } from "./ShareToColleagueSheet";
 import {
   ExploreSkeleton,
   FoldersSkeleton,
@@ -104,7 +101,7 @@ import {
   type FlakeSelectOption,
 } from "@/components/ui/FlakeDropdown";
 
-type ActiveView = "shops" | "explore" | "folders" | "messages" | "profile";
+type ActiveView = "shops" | "explore" | "folders" | "profile";
 type SortOption = "top" | "reach" | "longest" | "duplicated" | "newest";
 type MinReachFilter = "all" | "10k" | "50k" | "100k" | "500k";
 type GenderFilter = "all" | "Women" | "Men" | "All";
@@ -138,9 +135,8 @@ export function AdVaultApp({ initialStatus }: AdVaultAppProps) {
   const [baseServerCounts, setBaseServerCounts] = useState<AdMarketCounts | null>(null);
   const [filteredServerCounts, setFilteredServerCounts] = useState<AdMarketCounts | null>(null);
 
-  // Navigation: Shops, Explore, Folders, Messages, Profile
+  // Navigation: Shops, Explore, Folders, Profile
   const [view, setView] = useState<ActiveView>("shops");
-  const [unreadDmCount, setUnreadDmCount] = useState(0);
   const [navUser, setNavUser] = useState<{ avatarUrl: string | null; initials: string }>({
     avatarUrl: null,
     initials: "",
@@ -148,7 +144,6 @@ export function AdVaultApp({ initialStatus }: AdVaultAppProps) {
   const [businessProfile, setBusinessProfile] = useState<ReelsBusinessProfile | null>(() =>
     loadCachedBusinessProfile()
   );
-  const [shareTarget, setShareTarget] = useState<{ ad?: Ad; brand?: Brand } | null>(null);
   const [selectedShopId, setSelectedShopId] = useState<string | null>(null);
   const shopReturnOriginRef = useRef<{
     view: ActiveView;
@@ -602,24 +597,9 @@ export function AdVaultApp({ initialStatus }: AdVaultAppProps) {
       unsubscribe = () => subscription.unsubscribe();
     }
 
-    const fetchUnreadDms = () => {
-      fetch("/api/dm?summaryOnly=1", { cache: "no-store" })
-        .then((res) => (res.ok ? res.json() : null))
-        .then((data) => {
-          if (active && data?.ok && typeof data.unreadTotal === "number") {
-            setUnreadDmCount(data.unreadTotal);
-          }
-        })
-        .catch(() => {});
-    };
-
-    fetchUnreadDms();
-    const poll = window.setInterval(fetchUnreadDms, 30_000);
-
     return () => {
       active = false;
       unsubscribe?.();
-      window.clearInterval(poll);
     };
   }, []);
 
@@ -2046,37 +2026,6 @@ export function AdVaultApp({ initialStatus }: AdVaultAppProps) {
               Ads
             </span>
           </button>
-
-          <button
-            type="button"
-            onClick={() => {
-              navigateWithSkeleton(() => {
-                setView("messages");
-                setSelectedShopId(null);
-                setSelectedFolderId(null);
-              });
-            }}
-            className="flex w-full items-center justify-between rounded-xl px-3 py-2.5 font-display text-[13.5px] font-semibold transition-all"
-            style={
-              view === "messages"
-                ? {
-                    backgroundColor: "rgba(255,255,255,0.11)",
-                    color: "#FFFFFF",
-                    boxShadow: "inset 0 1px 0 rgba(255,255,255,0.12)",
-                  }
-                : { color: "rgba(255,255,255,0.62)" }
-            }
-          >
-            <span className="flex items-center gap-2.5">
-              <Send className="h-[17px] w-[17px]" />
-              Beskeder
-            </span>
-            {unreadDmCount > 0 && (
-              <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-[#e11d48] px-1 font-mono-num text-[10px] font-bold text-white">
-                {unreadDmCount}
-              </span>
-            )}
-          </button>
         </div>
 
         {/* SECTION 2: FOLDERS */}
@@ -2251,7 +2200,6 @@ export function AdVaultApp({ initialStatus }: AdVaultAppProps) {
               onToggleBoard={handleToggleBoard}
               onToggleBrandFolder={handleToggleBrandFolder}
               onUpdateBrand={handleUpdateBrand}
-              onShareBrand={(b) => setShareTarget({ brand: b })}
             />
           )}
 
@@ -2692,23 +2640,7 @@ export function AdVaultApp({ initialStatus }: AdVaultAppProps) {
           )}
 
           {/* =================================================================
-              VIEW 4: MESSAGES (TEAM DM INBOX)
-             ================================================================= */}
-          {view === "messages" && (
-            <div className="animate-view-in">
-              <MessagesView
-                ads={dedupedAds}
-                brands={brands}
-                onOpenAd={handleOpenAd}
-                onOpenShop={openShopAnalytics}
-                onUnreadCountChange={setUnreadDmCount}
-                onToast={showToast}
-              />
-            </div>
-          )}
-
-          {/* =================================================================
-              VIEW 5: MOBILE PROFILE
+              VIEW 4: MOBILE PROFILE
              ================================================================= */}
           {view === "profile" && (
             <MobileProfileView
@@ -2756,7 +2688,6 @@ export function AdVaultApp({ initialStatus }: AdVaultAppProps) {
       <MobileBottomNav
         activeView={view}
         reelsOpen={reelsOpen}
-        unreadDmCount={unreadDmCount}
         userAvatarUrl={navUser.avatarUrl}
         userInitials={navUser.initials}
         onSelect={(target: MobileNavTarget) => {
@@ -2792,7 +2723,7 @@ export function AdVaultApp({ initialStatus }: AdVaultAppProps) {
           boards={boards}
           rankIndex={adRankIndex}
           businessProfile={businessProfile}
-          isPausedByModal={Boolean(activeAdId) || Boolean(shareTarget)}
+          isPausedByModal={Boolean(activeAdId)}
           onClose={() => setReelsOpen(false)}
           onOpenAd={handleOpenAd}
           onOpenBrand={(brandId) => {
@@ -2825,17 +2756,6 @@ export function AdVaultApp({ initialStatus }: AdVaultAppProps) {
         onDeleteAd={handleDeleteAd}
         onToggleBoard={handleToggleBoard}
         onOpenBrand={openShopAnalytics}
-        onShareAd={(item) => setShareTarget({ ad: item })}
-      />
-
-      {/* DM SHARE SHEET (FROM AD INSPECT OR BRAND ANALYTICS) */}
-      <ShareToColleagueSheet
-        open={Boolean(shareTarget)}
-        ad={shareTarget?.ad}
-        brand={shareTarget?.brand}
-        theme="light"
-        onClose={() => setShareTarget(null)}
-        onSent={(name) => showToast(`Sendt til ${name}`)}
       />
 
       {/* MCP SERVER MODAL */}
